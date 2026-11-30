@@ -489,9 +489,13 @@ rssi_t radio_getRssi()
 
 void radio_fastCopyStart()
 {
-    /* Front end off: only a transmitter right next to the radio */
-    gpioDev_clear(&c62_bk4819_gpio, GPIO_VHF_RX_LNA);
-    gpioDev_clear(&c62_bk4819_gpio, GPIO_UHF_RX_LNA);
+    /*
+     * Front end on, both bands: with it off (as on the UV-K5), the C62 did
+     * not hear a UV-K5 on high power right next to it. Readings of noise
+     * jump around and never agree three times in a row (fast_copy.c)
+     */
+    gpioDev_set(&c62_bk4819_gpio, GPIO_VHF_RX_LNA);
+    gpioDev_set(&c62_bk4819_gpio, GPIO_UHF_RX_LNA);
     BK4819_SetAF(&c62_bk4819, 0);
     BK4819_writeReg(&c62_bk4819, BK4819_REG_32, FREQ_SCAN_OFF);
     BK4819_writeReg(&c62_bk4819, BK4819_REG_32, FREQ_SCAN_ON);
