@@ -48,8 +48,7 @@ LOG_MODULE_REGISTER(csk6_codec, LOG_LEVEL_INF);
  * before the next capture frame finds the queue empty and plays silence,
  * which sounds choppy. Start playing once PREFILL is queued, start over
  * after running dry, and trim back to PREFILL when the two clocks have let
- * it grow past HIGH. Received audio to the speaker only: the microphone to
- * transmitter path is left as it was.
+ * it grow past HIGH.
  */
 #define FM_PREFILL_SAMPLES (DSP_SAMPLE_RATE * 30 / MSEC_PER_SEC)
 #define FM_HIGH_SAMPLES (DSP_SAMPLE_RATE * 120 / MSEC_PER_SEC)
@@ -669,8 +668,6 @@ static int16_t output_sample(unsigned int channel)
         return 0;
     if (output_source[channel] != SOURCE_MCU) {
         struct sample_queue *q = &out->fm_queue;
-        if (channel != SINK_SPK)
-            return q->count ? queue_pop(q) : 0;
         if (!q->primed) {
             if (q->count < FM_PREFILL_SAMPLES)
                 return 0;
@@ -723,10 +720,12 @@ static void play_frame(void)
     };
     if (AudioTrack_obtainBuffer(&playback_track, &buffer, 0) != 0)
         return;
-    struct sample_queue *spk = &outputs[SINK_SPK].fm_queue;
-    if (spk->count > FM_HIGH_SAMPLES) {
-        while (spk->count > FM_PREFILL_SAMPLES)
-            queue_pop(spk);
+    for (unsigned int i = 0; i < 2; i++) {
+        struct sample_queue *q = &outputs[i].fm_queue;
+        if (q->count > FM_HIGH_SAMPLES) {
+            while (q->count > FM_PREFILL_SAMPLES)
+                queue_pop(q);
+        }
     }
     for (size_t n = 0; n < buffer.frameCount; n++) {
         buffer.i16[2 * n] = output_sample(SINK_SPK);
