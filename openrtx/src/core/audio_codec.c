@@ -388,6 +388,13 @@ static bool startThread(const pathId path, void *(*func)(void *))
     struct sched_param param;
     param.sched_priority = THREAD_PRIO_HIGH;
     pthread_attr_setschedparam(&codecAttr, &param);
+#elif defined(__ZEPHYR__) && defined(CONFIG_CODEC2_STACK_SECTION)
+    // A fixed stack in that section (on the C62, PSRAM): taken from the heap
+    // it left too little there for codec2_create()
+    static uint8_t codec_thread_stack[CODEC2_THREAD_STKSIZE]
+        __attribute__((section(CONFIG_CODEC2_STACK_SECTION), aligned(8)));
+    pthread_attr_setstack(&codecAttr, codec_thread_stack,
+                          CODEC2_THREAD_STKSIZE);
 #elif defined(__ZEPHYR__)
     // Allocate and set the stack for CODEC2 thread
     void *codec_thread_stack = malloc(CODEC2_THREAD_STKSIZE * sizeof(uint8_t));
@@ -409,7 +416,7 @@ static void stopThread()
     pthread_join(codecThread, NULL);
     running = false;
 
-#ifdef __ZEPHYR__
+#if defined(__ZEPHYR__) && !defined(CONFIG_CODEC2_STACK_SECTION)
     void *addr;
     size_t size;
 

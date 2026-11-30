@@ -244,6 +244,12 @@ void create_threads()
 
     #ifndef __ZEPHYR__
     pthread_attr_setstacksize(&ui_attr, UI_THREAD_STKSIZE);
+    #elif defined(CONFIG_UI_STACK_SECTION)
+    // In that section (on the C62, PSRAM), out of the heap that Codec2 and
+    // the other threads' stacks need
+    static uint8_t ui_thread_stack[UI_THREAD_STKSIZE]
+        __attribute__((section(CONFIG_UI_STACK_SECTION), aligned(8)));
+    pthread_attr_setstack(&ui_attr, ui_thread_stack, UI_THREAD_STKSIZE);
     #else
     void *ui_thread_stack = malloc(UI_THREAD_STKSIZE * sizeof(uint8_t));
     pthread_attr_setstack(&ui_attr, ui_thread_stack, UI_THREAD_STKSIZE);

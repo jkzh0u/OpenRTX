@@ -79,6 +79,14 @@ extern "C" {
  * set by the build with the speech decoder): recorded in PSRAM */
 #define CONFIG_TETRA_CALLREC_SECTION ".psram_section"
 
+/*
+ * The UI thread's stack and the calls list in PSRAM: the heap in RAM (about
+ * 77 kB) is what Codec2 allocates from when M17 starts, and it ran out
+ */
+#define CONFIG_UI_STACK_SECTION ".psram_section"
+#define CONFIG_UI_CALLS_SECTION ".psram_section"
+#define CONFIG_CODEC2_STACK_SECTION ".psram_section"
+
 /* Battery type */
 #define CONFIG_BAT_LIION
 #define CONFIG_BAT_NCELLS 2
