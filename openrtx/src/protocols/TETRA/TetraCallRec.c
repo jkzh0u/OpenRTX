@@ -286,7 +286,11 @@ static void playCall(uint32_t seq, uint8_t req)
     if (total == 0)
         return;
 
-    pathId path = audioPath_request(SOURCE_MCU, SINK_SPK, PRIO_BEEP);
+    /*
+     * Above the received audio: a live call does not cut the playback off,
+     * it is only shown and logged meanwhile
+     */
+    pathId path = audioPath_request(SOURCE_MCU, SINK_SPK, PRIO_PROMPT);
     if (audioPath_getStatus(path) != PATH_OPEN) {
         audioPath_release(path);
         return;

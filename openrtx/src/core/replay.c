@@ -112,7 +112,11 @@ static void playOne(uint8_t index, uint8_t seq)
     if (!ok)
         return;
 
-    pathId path = audioPath_request(SOURCE_MCU, SINK_SPK, PRIO_BEEP);
+    /*
+     * Above the received audio: a live call does not cut the replay off, it
+     * is only shown and logged meanwhile
+     */
+    pathId path = audioPath_request(SOURCE_MCU, SINK_SPK, PRIO_PROMPT);
     if (audioPath_getStatus(path) != PATH_OPEN) {
         audioPath_release(path);
         return;

@@ -572,11 +572,23 @@ static bool onRetune(void *user, const struct tetra_retune *r)
      */
     static uint16_t lastDeclined = 0xffff;
     if (!tetraFollow_retune(&follower, &fr, getTick())) {
+        static const char *const why[] = {
+            "",
+            "encrypted or not speech",
+            "following another call",
+            "away on another carrier",
+            "carrier unknown",
+            "held for a higher priority call",
+        };
+        unsigned reason = (unsigned)follower.declined;
+        if (reason >= sizeof(why) / sizeof(why[0]))
+            reason = 0;
         if (fr.main)
             TLOG("retune: main carrier: declined");
         else if (r->call_id != lastDeclined)
-            TLOG("retune: call %u to carrier %u = %s slots 0x%x: declined",
-                 r->call_id, r->carrier, mhz(r->freq_hz), r->timeslots);
+            TLOG("retune: call %u to carrier %u = %s slots 0x%x: declined, %s",
+                 r->call_id, r->carrier, mhz(r->freq_hz), r->timeslots,
+                 why[reason]);
         if (!fr.main)
             lastDeclined = r->call_id;
         return false;
@@ -610,18 +622,25 @@ static uint32_t lastCrc; /* CRC passes the demodulator was told of */
  * loop gain allows for it. The offset found is kept across retunes: it is
  * mostly the radio's own (crystal, filters).
  */
-#define AFC_PERIOD_MS 2000
-#define AFC_GAIN 3       /* Hz of correction per Hz of mean reading */
-#define AFC_STEP_MAX 300 /* Hz per period */
-#define AFC_DEADBAND 25  /* Hz of mean reading */
-#define AFC_RANGE 4000   /* Hz, either way: the C62 decodes about 4 kHz off */
+/*
+ * Slow and small steps: on a C62 at -86 to -95 dBm the readings are noisy,
+ * and with 2 s periods, a gain of 3 and steps of up to 300 Hz the
+ * correction wandered by a kilohertz from one 10 s log line to the next,
+ * once to -3000 Hz while decoding got worse
+ */
+#define AFC_PERIOD_MS 4000
+#define AFC_GAIN 2          /* Hz of correction per Hz of mean reading */
+#define AFC_STEP_MAX 120    /* Hz per period */
+#define AFC_MIN_READINGS 40 /* Blocks measured in a period, to steer */
+#define AFC_DEADBAND 25     /* Hz of mean reading */
+#define AFC_RANGE 4000 /* Hz, either way: the C62 decodes about 4 kHz off */
 #define AFC_CRC_RECENT_MS 1000
 /*
  * Readings are trusted below this phase error (% of pi/4): near the edges
  * of the band where the C62 decodes (above 30%), the offset reading can
- * have the wrong sign
+ * have the wrong sign, and at 25 to 30% it is noisy on a weak signal
  */
-#define AFC_ERROR_MAX 35
+#define AFC_ERROR_MAX 25
 /*
  * Nothing decoded this long: the correction may be wrong for this signal
  * (another cell, a jump). Go back to the stored one, or from the stored one
@@ -729,7 +748,7 @@ static void afcUpdate(void)
     float mean = (count > 0) ? afcSum / count : 0;
     afcSum = 0;
     afcCount = 0;
-    if (count < 10 || fabsf(mean) <= AFC_DEADBAND)
+    if (count < AFC_MIN_READINGS || fabsf(mean) <= AFC_DEADBAND)
         return;
 
     float step = AFC_GAIN * mean;
@@ -830,6 +849,7 @@ void OpMode_TETRA::resync(bool overrun)
 void OpMode_TETRA::enable()
 {
     homeFreq = 0;
+    platform_ledOff(GREEN); /* Lit only while speech plays (TetraSpeech.c) */
 #ifdef CONFIG_TETRA_AFC
     /* The stored correction, once per power on */
     if (!afcLoaded) {
@@ -856,6 +876,7 @@ void OpMode_TETRA::disable()
     startRx = false;
     stopSampling();
     tetraSpeech_stop();
+    platform_ledOff(GREEN);
 #ifdef CONFIG_TETRA_AFC
     afcApply(0); /* The other modes tune where they are told */
 #endif

@@ -17,6 +17,7 @@
 #include "core/audio_path.h"
 #include "core/audio_stream.h"
 #include "interfaces/delays.h"
+#include "interfaces/platform.h"
 #include "core/replay.h"
 #include "protocols/TETRA/TetraCallRec.h"
 
@@ -117,8 +118,15 @@ static void playBurst(void)
     playBursts++;
     pathId path = audioPath_request(SOURCE_MCU, SINK_SPK, PRIO_RX);
     if (audioPath_getStatus(path) != PATH_OPEN) {
+        /*
+         * The speaker is taken (a replay or a saved call playing): the
+         * speech is let go, not kept to play late when it is free again
+         */
         playBusy++;
         audioPath_release(path);
+        struct frame f;
+        while (pop(&f))
+            ;
         sleepFor(0, 100);
         return;
     }
@@ -136,6 +144,9 @@ static void playBurst(void)
     oa_dec_init(&decoder, &oa_tables_tetra);
     outputStream_sync(stream, false);
     playStreams++;
+    /* The green LED on top: lit while speech plays, as for an open squelch
+     * in FM */
+    platform_ledOn(GREEN);
 
     unsigned silence = 0;
     while (!stopRequest && silence < SILENCE_FRAMES
@@ -166,6 +177,7 @@ static void playBurst(void)
 
     audioStream_stop(stream);
     audioPath_release(path);
+    platform_ledOff(GREEN);
 }
 
 static void *playback(void *arg)
