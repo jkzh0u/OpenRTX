@@ -18,11 +18,13 @@ this page to set up and make the backup, then
 - **A USB programming cable with a 2-pin Kenwood plug** (the kind sold for
   Baofeng and Retevis radios). Which cables work with the C62 is not known
   yet: if yours does or does not, note its make and chip.
-- **The firmware files.** Download them from the
-  [releases](https://github.com/jkzh0u/OpenRTX/releases), or build them with
-  Docker (README section 1), which puts them in `OpenRTX/build_c62/zephyr/`
-  (the illustrated [flashing guide](https://jkzhou.ca/projects/c62/flashing)
-  shows the same steps):
+- **The firmware files.** Build them with Docker (README section 1), from
+  the latest [release](https://github.com/jkzh0u/OpenRTX/releases) tag or
+  this branch; they end up in `OpenRTX/build_c62/zephyr/`. The firmware is
+  not distributed as a binary (it embeds ETSI's codebooks for the TETRA
+  voice codec); the releases have ready-made channel lists. The illustrated
+  [flashing guide](https://jkzhou.ca/projects/c62/flashing) shows the same
+  steps:
 
   | File | What it is | Flash at |
   |---|---|---|
