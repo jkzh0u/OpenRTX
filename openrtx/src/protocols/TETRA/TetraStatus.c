@@ -513,3 +513,19 @@ bool tetraStatus_sync(void)
     pthread_mutex_unlock(&statusMutex);
     return sync;
 }
+
+bool tetraStatus_alarmCall(void)
+{
+    pthread_mutex_lock(&statusMutex);
+    bool alarm = status.call && status.callAlarm;
+    pthread_mutex_unlock(&statusMutex);
+    return alarm;
+}
+
+uint32_t tetraStatus_cellFreq(void)
+{
+    pthread_mutex_lock(&statusMutex);
+    uint32_t freq = (status.sync && status.sysinfo) ? status.dlFreq : 0;
+    pthread_mutex_unlock(&statusMutex);
+    return freq;
+}

@@ -245,6 +245,18 @@ uint8_t tetraStatus_searchRequests(void);
  */
 bool tetraStatus_sync(void);
 
+/**
+ * @return true while the call shown and played is to or from an alarm
+ * talkgroup: its speech goes over anything playing.
+ */
+bool tetraStatus_alarmCall(void);
+
+/**
+ * @return the main carrier of the cell received while locked to it, Hz; 0
+ * if not locked or not known.
+ */
+uint32_t tetraStatus_cellFreq(void);
+
 /*
  * Receiver diagnostics, for test and remote control. Read without locking:
  * each field is consistent, the set is approximately so.
