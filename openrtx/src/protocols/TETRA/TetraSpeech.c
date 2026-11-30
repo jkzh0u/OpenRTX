@@ -20,6 +20,7 @@
 #include "interfaces/platform.h"
 #include "core/replay.h"
 #include "protocols/TETRA/TetraCallRec.h"
+#include "protocols/TETRA/TetraStatus.h"
 
 #define QUEUE_FRAMES 16     /* 480 ms */
 #define PREBUFFER_FRAMES 5  /* 150 ms: frame 18 leaves a 113 ms gap */
@@ -116,7 +117,12 @@ static bool pop(struct frame *f)
 static void playBurst(void)
 {
     playBursts++;
-    pathId path = audioPath_request(SOURCE_MCU, SINK_SPK, PRIO_RX);
+    /*
+     * An alarm call goes over a replay or saved call playing (above their
+     * PRIO_PROMPT); other calls wait for them
+     */
+    enum AudioPriority prio = tetraStatus_alarmCall() ? PRIO_TX : PRIO_RX;
+    pathId path = audioPath_request(SOURCE_MCU, SINK_SPK, prio);
     if (audioPath_getStatus(path) != PATH_OPEN) {
         /*
          * The speaker is taken (a replay or a saved call playing): the
