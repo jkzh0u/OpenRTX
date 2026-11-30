@@ -12,6 +12,9 @@
 #include "core/graphics.h"
 #include "interfaces/platform.h"
 #include "interfaces/delays.h"
+#ifdef CONFIG_TETRA
+#include "protocols/TETRA/TetraStatus.h"
+#endif
 #include "interfaces/radio.h"
 #include "core/event.h"
 #include "rtx/rtx.h"
@@ -78,6 +81,18 @@ void *ui_threadFunc(void *arg)
 
         pthread_mutex_lock(&state_mutex);   // Lock r/w access to radio state
         ui_updateFSM(&sync_rtx);            // Update UI FSM
+#ifdef CONFIG_TETRA
+        // The cell received in T mode, kept as the VFO (state.h); forgotten
+        // when a channel or frequency is picked
+        if(sync_rtx)
+            state.tetraCellHz = 0;
+        else if(state.channel.mode == OPMODE_TETRA)
+        {
+            uint32_t cell = tetraStatus_cellFreq();
+            if(cell != 0)
+                state.tetraCellHz = cell;
+        }
+#endif
         ui_saveState();                     // Save local state copy
         pthread_mutex_unlock(&state_mutex); // Unlock r/w access to radio state
 

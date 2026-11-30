@@ -51,6 +51,12 @@ typedef struct {
     bool restore_eflash;
     bool txDisable;
     uint8_t step_index;
+#ifdef CONFIG_TETRA
+    // T mode: main carrier of the cell received last, Hz, 0 if none since
+    // the channel was picked. Stored as the VFO, so that the radio starts on
+    // the cell it was on, not the channel picked before cell tracking moved
+    uint32_t tetraCellHz;
+#endif
 } state_t;
 
 extern const uint32_t freq_steps[];

@@ -78,6 +78,23 @@ void state_init()
     }
 }
 
+/**
+ * The channel stored as the VFO: the one in use, or in T mode the cell it
+ * was last received on (state.tetraCellHz).
+ */
+static channel_t vfoToStore(void)
+{
+    channel_t vfo = state.channel;
+#ifdef CONFIG_TETRA
+    if ((vfo.mode == OPMODE_TETRA) && (state.tetraCellHz != 0)) {
+        vfo.rx_frequency = state.tetraCellHz;
+        vfo.tx_frequency = state.tetraCellHz;
+        vfo.name[0] = '\0';
+    }
+#endif
+    return vfo;
+}
+
 void state_terminate()
 {
     // Never store a brightness of 0 to avoid booting with a black screen
@@ -85,7 +102,8 @@ void state_terminate()
         state.settings.brightness = 5;
     }
 
-    nvm_writeSettingsAndVfo(&state.settings, &state.channel);
+    channel_t vfo = vfoToStore();
+    nvm_writeSettingsAndVfo(&state.settings, &vfo);
     pthread_mutex_destroy(&state_mutex);
 }
 
@@ -116,7 +134,7 @@ static void saveOnChange()
     channel_t vfo;
     pthread_mutex_lock(&state_mutex);
     settings = state.settings;
-    vfo = state.channel;
+    vfo = vfoToStore();
     pthread_mutex_unlock(&state_mutex);
     vfo.rx_only = 0; /* As at state_init() */
 
