@@ -153,6 +153,48 @@ static void sortCandidates(struct tetraRoam *r)
     }
 }
 
+/** @return true if a carrier failed to lock in the last FAILED_MS */
+static bool failedLately(const struct tetraRoam *r, uint32_t freq,
+                         long long now)
+{
+    for (unsigned i = 0; i < TETRA_ROAM_MAX_FAILED; i++) {
+        if (r->failed[i] == freq && r->failedAt[i] != 0
+            && now - r->failedAt[i] < TETRA_ROAM_FAILED_MS)
+            return true;
+    }
+    return false;
+}
+
+/** Remember a carrier that did not lock */
+static void noteFailed(struct tetraRoam *r, uint32_t freq, long long now)
+{
+    for (unsigned i = 0; i < TETRA_ROAM_MAX_FAILED; i++) {
+        if (r->failed[i] == freq) {
+            r->failedAt[i] = now;
+            return;
+        }
+    }
+    r->failed[r->nextFailed] = freq;
+    r->failedAt[r->nextFailed] = now;
+    r->nextFailed = (uint8_t)((r->nextFailed + 1) % TETRA_ROAM_MAX_FAILED);
+}
+
+/** The first n candidates in order, those that failed lately after */
+static void deferFailed(struct tetraRoam *r, unsigned n, long long now)
+{
+    struct tetraRoamCandidate later[TETRA_ROAM_MAX_CANDIDATES];
+    unsigned kept = 0, deferred = 0;
+
+    for (unsigned i = 0; i < n; i++) {
+        if (failedLately(r, r->cand[i].freq, now))
+            later[deferred++] = r->cand[i];
+        else
+            r->cand[kept++] = r->cand[i];
+    }
+    for (unsigned i = 0; i < deferred; i++)
+        r->cand[kept + i] = later[i];
+}
+
 static struct tetraRoamStep checkDone(struct tetraRoam *r, long long now)
 {
     const struct tetraRoamCandidate *best = NULL;
@@ -352,6 +394,10 @@ struct tetraRoamStep tetraRoam_tick(struct tetraRoam *r, long long now,
                 break;
             }
 
+            /* The strongest few, those that failed lately last */
+            deferFailed(r, usable, now);
+            if (usable > TETRA_ROAM_TRIES)
+                usable = TETRA_ROAM_TRIES;
             r->nCand = (uint8_t)usable;
             r->next = 0;
             r->state = TETRA_ROAM_TRY;
@@ -367,6 +413,7 @@ struct tetraRoamStep tetraRoam_tick(struct tetraRoam *r, long long now,
             if (now - r->since < TETRA_ROAM_TRY_MS)
                 break;
 
+            noteFailed(r, r->cand[r->next].freq, now);
             r->next++;
             if (r->next >= r->nCand) {
                 startSweep(r, now);

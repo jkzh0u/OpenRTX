@@ -75,10 +75,25 @@ extern "C" {
 #define TETRA_ROAM_DEAF_MS 1000
 /** A neighbour must be this much stronger to move to it, dB */
 #define TETRA_ROAM_MARGIN_DB 6
-/** Weaker than this: no signal worth trying, dBm */
-#define TETRA_ROAM_FLOOR_DBM -118
-/** Time to wait for a lock on a carrier tried, ms */
-#define TETRA_ROAM_TRY_MS 2500
+/*
+ * Weaker than this: no signal worth trying, dBm. The C62 decodes down to
+ * about -92 dBm; a 5 ms measurement can read a few dB low
+ */
+#define TETRA_ROAM_FLOOR_DBM -100
+/** Time to wait for a lock on a carrier tried, ms (a lock takes ~1.7 s) */
+#define TETRA_ROAM_TRY_MS 3500
+/*
+ * Carriers tried after a search before measuring them all again: the
+ * levels of a search grow stale while the radio moves
+ */
+#define TETRA_ROAM_TRIES 4
+/*
+ * A carrier that did not lock goes behind the others this long: a strong
+ * carrier with nothing to lock to (a traffic carrier) is not tried first in
+ * every search
+ */
+#define TETRA_ROAM_FAILED_MS 30000
+#define TETRA_ROAM_MAX_FAILED 8
 /** Pause after a search found nothing, ms */
 #define TETRA_ROAM_PAUSE_MS 2000
 /** A requested search leaves a locked cell for one this much stronger, dB */
@@ -142,6 +157,9 @@ struct tetraRoam {
     bool requested;   /**< The search was asked for: not stopped by a lock */
     uint8_t idle;     /**< Checks in a row that found nothing better */
     int16_t idleRssi; /**< Serving cell signal at the first of them */
+    uint32_t failed[TETRA_ROAM_MAX_FAILED]; /**< Carriers that did not lock */
+    long long failedAt[TETRA_ROAM_MAX_FAILED];
+    uint8_t nextFailed;
 };
 
 /**

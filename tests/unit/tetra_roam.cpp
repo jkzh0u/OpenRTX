@@ -220,6 +220,34 @@ TEST_CASE("TETRA roaming searches when the lock is lost", "[tetra][roam]")
         REQUIRE(radio.locked());
     }
 
+    SECTION("carriers too weak to decode are not tried")
+    {
+        radio.rssi = { { B, -105 }, { C, -112 }, { D, -95 } };
+        radio.lockable = { D };
+        radio.run(r, 500);
+        REQUIRE(radio.tunes == std::vector<uint32_t>({ D }));
+        radio.run(r, TETRA_ROAM_TRY_MS);
+        REQUIRE(radio.locked());
+        REQUIRE(radio.tunes == std::vector<uint32_t>({ D }));
+    }
+
+    SECTION("a carrier that did not lock goes last in the next search")
+    {
+        // D strongest, never locks: C does after it
+        radio.rssi = { { B, -98 }, { C, -90 }, { D, -80 } };
+        radio.lockable = { C };
+        radio.run(r, 500 + TETRA_ROAM_TRY_MS + 1000);
+        REQUIRE(radio.tunes == std::vector<uint32_t>({ D, C }));
+        REQUIRE(radio.locked());
+
+        // C lost: the next search tries it before D, which failed lately
+        radio.lockable.clear();
+        radio.tunes.clear();
+        radio.run(r, TETRA_ROAM_LOST_MS + 1000);
+        REQUIRE_FALSE(radio.tunes.empty());
+        REQUIRE(radio.tunes[0] == C);
+    }
+
     SECTION("the lock returns by itself")
     {
         radio.rssi = { { A, -100 } };
