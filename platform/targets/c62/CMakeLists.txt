@@ -223,6 +223,7 @@ target_sources(app PRIVATE ${OPENRTX_ROOT}/openrtx/src/core/spectrum.c)
 target_sources(app PRIVATE ${OPENRTX_ROOT}/openrtx/src/core/bcast.c)
 target_sources(app PRIVATE ${OPENRTX_ROOT}/openrtx/src/core/replay.c)
 target_sources(app PRIVATE ${OPENRTX_ROOT}/openrtx/src/core/dtmf.c)
+target_sources(app PRIVATE ${OPENRTX_ROOT}/openrtx/src/core/startup_sound.c)
 
 # AI noise reduction of FM audio (CONFIG_NOISE_REDUCTION): RNNoise, built
 # for speed, as it runs in real time on the audio worker

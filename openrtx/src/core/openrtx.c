@@ -19,6 +19,10 @@
 #include <stdlib.h>
 #endif
 
+#ifdef CONFIG_STARTUP_SOUND
+#include "core/startup_sound.h"
+#endif
+
 extern void *main_thread(void *arg);
 
 void openrtx_init()
@@ -62,6 +66,10 @@ void openrtx_init()
     gfx_render();
     sleepFor(0u, 30u);
     display_setBacklightLevel(state.settings.brightness);
+
+    #ifdef CONFIG_STARTUP_SOUND
+    startupSound_play();
+    #endif
 }
 
 void *openrtx_run(void *arg)

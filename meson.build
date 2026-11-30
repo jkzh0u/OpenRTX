@@ -1366,6 +1366,11 @@ tetra_activity_test = executable('tetra_activity_test',
                                             'tests/unit/tetra_activity.cpp'],
                                  kwargs  : unit_test_opts)
 
+startup_sound_test = executable('startup_sound_test',
+                                sources : ['openrtx/src/core/startup_sound.c',
+                                           'tests/unit/startup_sound.cpp'],
+                                kwargs  : unit_test_opts)
+
 tetra_roam_test = executable('tetra_roam_test',
                              sources : ['openrtx/src/protocols/TETRA/TetraRoam.c',
                                         'tests/unit/tetra_roam.cpp'],
@@ -1428,6 +1433,7 @@ test('CPS Builtin Image Test', cps_builtin_image_test,
 test('TETRA Calls Test',     tetra_calls_test)
 test('TETRA Activity Test',  tetra_activity_test)
 test('TETRA Roam Test',      tetra_roam_test)
+test('Startup Sound Test',   startup_sound_test)
 test('TETRA Log Test',       tetra_log_test)
 test('TETRA Focus Test',     tetra_focus_test)
 test('M17 Baseband Replay Test', m17_replay_test, timeout : 120) # ~40 s in CI with coverage
