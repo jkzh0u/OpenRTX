@@ -6,7 +6,12 @@
 
 # Retevis C62: OpenRTX with a TETRA receiver
 
-OpenRTX for the Retevis C62, with a TETRA receiver. This build:
+OpenRTX for the Retevis C62, with a TETRA receiver. The illustrated guides
+are on **[jkzhou.ca/projects/c62](https://jkzhou.ca/projects/c62)**: the [manual](https://jkzhou.ca/projects/c62/manual) with every
+screen, the menus to [try in the browser](https://jkzhou.ca/projects/c62/manual/try), a
+[flashing guide](https://jkzhou.ca/projects/c62/flashing) and how to [write a channel list](https://jkzhou.ca/projects/c62/channels).
+Ready-made firmware is in the [releases](https://github.com/jkzh0u/OpenRTX/releases).
+This build:
 
 - receives **FM** and **M17**, and **TETRA** downlinks ("T" mode): it decodes
   calls, plays clear speech, shows short messages, follows calls to other
@@ -35,18 +40,20 @@ It is receive only in T mode.
 
 1. **Get a USB programming cable** with a 2-pin Kenwood plug, and install
    [`cskburn`](https://github.com/LISTENAI/cskburn/releases)
-   ([FLASHING.md](FLASHING.md)).
+   ([FLASHING.md](FLASHING.md), or the illustrated
+   [flashing guide](https://jkzhou.ca/projects/c62/flashing)).
 2. **Back up your radio's flash** before anything else (FLASHING.md). It holds
    calibration unique to your radio, and is the only way back to the stock
    firmware.
-3. **Build the firmware** with Docker (section 1). It is the same for
-   everyone.
+3. **Get the firmware**: download it from the
+   [releases](https://github.com/jkzh0u/OpenRTX/releases), or build it with
+   Docker (section 1). It is the same for everyone.
 4. **Write your channel list**: copy
    [`channels/example.h`](channels/example.h), put in your channels and
    talkgroups, and build its image with
    `python3 scripts/chlist.py my_channels.h -o channels.bin` (section 6).
    [`channels/ttc_tetra.h`](channels/ttc_tetra.h) is a full example for
-   Toronto.
+   Toronto, and [write a channel list](https://jkzhou.ca/projects/c62/channels) walks through it.
 5. **Flash** the firmware, the DSP image and your list (FLASHING.md). For a
    first flash, follow [FIRST_FLASH.md](FIRST_FLASH.md), which turns the
    features on in stages.
@@ -61,7 +68,8 @@ you change on the radio are kept across power off.
 ## Quick reference: buttons
 
 The C62's keys have no ESC or Enter labels. This README uses OpenRTX's
-names for them:
+names for them. The [manual](https://jkzhou.ca/projects/c62/manual) shows each screen, and the
+menus can be [tried in the browser](https://jkzhou.ca/projects/c62/manual/try).
 
 | On the radio | Name here |
 |---|---|
@@ -161,22 +169,18 @@ for the best signal (as long **0**), **ESC** to go back:
 
 ## Prebuilt firmware
 
-Every push builds the C62 firmware in GitHub Actions (the "Build C62"
-workflow, with the Docker image below and the default options). The latest
-build of the `c62/tetra` branch is the
-[`c62-latest`](https://github.com/sp5wwp/OpenRTX/releases/tag/c62-latest)
-pre-release, downloadable without a GitHub account:
-[`zephyr.bin`](https://github.com/sp5wwp/OpenRTX/releases/download/c62-latest/zephyr.bin),
-[`dsp_firmware.bin`](https://github.com/sp5wwp/OpenRTX/releases/download/c62-latest/dsp_firmware.bin),
-their SHA-256 sums and `FLASHING.txt`. Flash them as in section 2.
-Builds of other branches and pull requests are in the `openrtx-c62` artifact
-of their run (a GitHub account is needed to download artifacts).
+The [releases](https://github.com/jkzh0u/OpenRTX/releases) of this fork
+have the firmware ready to flash, downloadable without a GitHub account:
+`zephyr.bin`, `dsp_firmware.bin`, the channel list images of
+`channels/example.h` and `channels/ttc_tetra.h`, and their SHA-256 sums.
+Flash them as in section 2, or with the
+[flashing guide](https://jkzhou.ca/projects/c62/flashing). Your own channel
+list is built and flashed apart (section 6).
 
-That pre-release is sp5wwp's `c62/tetra` branch: it has none of this
-branch's additions (channel lists, call following, cell tracking, the
-TETRA settings and the rest). For those, build as in section 1, or take
-the `openrtx-c62` artifact of this branch's "Build C62" run on its fork.
-A channel list (section 6) is flashed apart in either case.
+Every push also builds the firmware in GitHub Actions (the "Build C62"
+workflow, with the Docker image below and the default options): the
+`openrtx-c62` artifact of its run, which needs a GitHub account to
+download.
 
 ## 1. Build with Docker
 
