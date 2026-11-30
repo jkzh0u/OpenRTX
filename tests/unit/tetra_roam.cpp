@@ -388,3 +388,51 @@ TEST_CASE("TETRA roaming adds up the neighbours a cell names in parts",
     tetraRoam_mainCarrier(&r, E, 1000);
     REQUIRE(r.nNeighbours == 0);
 }
+
+TEST_CASE("TETRA roaming checks a weak cell with no better neighbour less "
+          "often",
+          "[tetra][roam]")
+{
+    tetraRoam r;
+    Radio radio = start(r, A);
+    uint32_t nb[] = { B, C };
+    tetraRoam_setNeighbours(&r, nb, 2);
+    radio.lockable.insert(B);
+
+    // About to be lost, the neighbours weaker: as at home on a weak cell
+    radio.rssi = { { A, -92 }, { B, -95 }, { C, -110 } };
+
+    // A minute: every second at first, then doubling up to 8 s
+    radio.run(r, 60000);
+    size_t checks = radio.probes.size() / 2;
+    REQUIRE(radio.tunes.empty());
+    REQUIRE(checks >= 6);
+    REQUIRE(checks <= 12);
+    REQUIRE(r.idle == TETRA_ROAM_BACKOFF_MAX);
+
+    SECTION("a further drop checks often again, and moves")
+    {
+        radio.rssi[A] = -106;
+        radio.probes.clear();
+        radio.run(r, 4000);
+        REQUIRE_FALSE(radio.probes.empty());
+        REQUIRE(radio.tunes == std::vector<uint32_t>({ B }));
+    }
+
+    SECTION("a cell that stops decoding checks often again")
+    {
+        radio.deaf = true;
+        radio.probes.clear();
+        radio.run(r, 2500);
+        REQUIRE_FALSE(radio.probes.empty());
+    }
+
+    SECTION("a stronger neighbour appearing is found within the longest "
+            "wait")
+    {
+        radio.rssi[B] = -80;
+        radio.run(r, (TETRA_ROAM_CHECK_MS / 3 << TETRA_ROAM_BACKOFF_MAX) * 2
+                         + 1000);
+        REQUIRE(radio.tunes == std::vector<uint32_t>({ B }));
+    }
+}

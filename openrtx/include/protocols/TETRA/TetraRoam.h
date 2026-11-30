@@ -83,6 +83,15 @@ extern "C" {
 #define TETRA_ROAM_PAUSE_MS 2000
 /** A requested search leaves a locked cell for one this much stronger, dB */
 #define TETRA_ROAM_SEARCH_MARGIN_DB 3
+/*
+ * Checks of a weak cell that found nothing better space out, doubling up to
+ * 2^TETRA_ROAM_BACKOFF_MAX times TETRA_ROAM_CHECK_MS: standing still on a
+ * weak cell with no better neighbour, measuring every few seconds only costs
+ * decoded blocks. A signal TETRA_ROAM_BACKOFF_DROP_DB weaker than at the
+ * first of those checks, or a cell that stops decoding, checks often again.
+ */
+#define TETRA_ROAM_BACKOFF_MAX 3
+#define TETRA_ROAM_BACKOFF_DROP_DB 3
 
 enum tetraRoamAction {
     TETRA_ROAM_NONE,  /**< Nothing to do */
@@ -120,17 +129,19 @@ struct tetraRoam {
     long long lastLock;  /**< Last time locked */
     long long lastCheck; /**< Last check of the neighbours */
     int16_t servingRssi; /**< At the start of the check */
-    int32_t average;     /**< Serving cell signal, dBm x 16 */
+    int32_t average;     /**< Serving cell signal, dBm x 4096 */
     long long lastAverage;
     bool averaged;       /**< average holds a value */
     bool urgent;         /**< The check is of a cell about to be lost */
 
     struct tetraRoamCandidate cand[TETRA_ROAM_MAX_CANDIDATES];
     uint8_t nCand;
-    uint8_t next;   /**< Next candidate to probe or try */
-    uint32_t best;  /**< Stronger neighbour of the last check */
+    uint8_t next;     /**< Next candidate to probe or try */
+    uint32_t best;    /**< Stronger neighbour of the last check */
     uint8_t confirmed;
-    bool requested; /**< The search was asked for: not stopped by a lock */
+    bool requested;   /**< The search was asked for: not stopped by a lock */
+    uint8_t idle;     /**< Checks in a row that found nothing better */
+    int16_t idleRssi; /**< Serving cell signal at the first of them */
 };
 
 /**

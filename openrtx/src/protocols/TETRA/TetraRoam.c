@@ -108,26 +108,35 @@ static struct tetraRoamStep tune(struct tetraRoam *r, uint32_t freq)
 {
     r->serving = freq;
     r->averaged = false; /* Another cell: its own signal and neighbours */
+    r->idle = 0;
     r->nNeighbours = 0;
     return step(TETRA_ROAM_TUNE, freq);
 }
+
+/*
+ * Fixed point of the average: fine enough that the step of a short tick
+ * does not round to nothing short of the real level
+ */
+#define AVERAGE_ONE 4096
 
 /** Average of the serving cell's signal, dBm */
 static int average(struct tetraRoam *r, long long now, int rssi)
 {
     if (!r->averaged) {
-        r->average = rssi * 16;
+        r->average = rssi * AVERAGE_ONE;
         r->averaged = true;
     } else {
         long long dt = now - r->lastAverage;
         if (dt > TETRA_ROAM_AVERAGE_MS)
             dt = TETRA_ROAM_AVERAGE_MS;
         if (dt > 0)
-            r->average += (int32_t)((rssi * 16 - r->average) * dt
-                                    / TETRA_ROAM_AVERAGE_MS);
+            r->average += (int32_t)((long long)(rssi * AVERAGE_ONE - r->average)
+                                    * dt / TETRA_ROAM_AVERAGE_MS);
     }
     r->lastAverage = now;
-    return r->average / 16;
+    /* Rounded to the nearest dB */
+    int32_t a = r->average;
+    return (a >= 0 ? a + AVERAGE_ONE / 2 : a - AVERAGE_ONE / 2) / AVERAGE_ONE;
 }
 
 /** Strongest candidates first */
@@ -159,8 +168,14 @@ static struct tetraRoamStep checkDone(struct tetraRoam *r, long long now)
     if (best == NULL || best->rssi < r->servingRssi + TETRA_ROAM_MARGIN_DB
         || best->rssi <= TETRA_ROAM_FLOOR_DBM) {
         r->confirmed = 0;
+        /* Nothing better: wait longer before the next check */
+        if (r->idle == 0)
+            r->idleRssi = r->servingRssi;
+        if (r->idle < TETRA_ROAM_BACKOFF_MAX)
+            r->idle++;
         return step(TETRA_ROAM_NONE, 0);
     }
+    r->idle = 0;
 
     /* Stronger twice in a row: move, and give the new cell time to lock */
     if (best->freq == r->best) {
@@ -267,6 +282,9 @@ struct tetraRoamStep tetraRoam_tick(struct tetraRoam *r, long long now,
             /* Checked more often when the cell is about to be lost */
             long long every = urgent ? TETRA_ROAM_CHECK_MS / 3 :
                                        TETRA_ROAM_CHECK_MS;
+            if (!decoding || level < r->idleRssi - TETRA_ROAM_BACKOFF_DROP_DB)
+                r->idle = 0;
+            every <<= r->idle;
             if ((busy && !urgent) || r->nNeighbours == 0
                 || now - r->lastCheck < every)
                 break;
