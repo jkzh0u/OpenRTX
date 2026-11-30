@@ -42,6 +42,16 @@ LOG_MODULE_REGISTER(csk6_codec, LOG_LEVEL_INF);
 /* Capacity per FM output; not a target fill level. */
 #define QUEUE_MS 160
 #define QUEUE_SAMPLES (DSP_SAMPLE_RATE * QUEUE_MS / MSEC_PER_SEC)
+/*
+ * FM passthrough jitter buffer. Capture delivers 10 ms frames, playback is
+ * paced by the CPU clock: without a margin, a playback frame due just
+ * before the next capture frame finds the queue empty and plays silence,
+ * which sounds choppy. Start playing once PREFILL is queued, start over
+ * after running dry, and trim back to PREFILL when the two clocks have let
+ * it grow past HIGH.
+ */
+#define FM_PREFILL_SAMPLES (DSP_SAMPLE_RATE * 30 / MSEC_PER_SEC)
+#define FM_HIGH_SAMPLES (DSP_SAMPLE_RATE * 120 / MSEC_PER_SEC)
 /* Allowance for a stalled device, on top of one buffer period */
 #define IO_TIMEOUT_MS 1000
 /* Added to the drain estimate, which cannot see the DAC */
@@ -56,6 +66,7 @@ struct sample_queue {
     int16_t samples[QUEUE_SAMPLES];
     size_t head;
     size_t count;
+    bool primed; /* FM_PREFILL_SAMPLES were queued: playing */
 };
 
 /* The worker continuously traverses the attached application buffer, like
@@ -127,6 +138,7 @@ K_THREAD_STACK_DEFINE(worker_stack, WORKER_STACK_SIZE);
 static void queue_reset(struct sample_queue *q)
 {
     q->head = q->count = 0;
+    q->primed = false;
 }
 
 /**
@@ -654,8 +666,19 @@ static int16_t output_sample(unsigned int channel)
     struct endpoint *ep = &out->endpoint;
     if (output_source[channel] == NO_SOURCE)
         return 0;
-    if (output_source[channel] != SOURCE_MCU)
-        return out->fm_queue.count ? queue_pop(&out->fm_queue) : 0;
+    if (output_source[channel] != SOURCE_MCU) {
+        struct sample_queue *q = &out->fm_queue;
+        if (!q->primed) {
+            if (q->count < FM_PREFILL_SAMPLES)
+                return 0;
+            q->primed = true;
+        }
+        if (q->count == 0) {
+            q->primed = false;
+            return 0;
+        }
+        return queue_pop(q);
+    }
     if (ep->ctx == NULL || !ep->ctx->running || out->draining)
         return 0;
     int16_t sample = ep->ctx->buffer[ep->position];
@@ -697,6 +720,13 @@ static void play_frame(void)
     };
     if (AudioTrack_obtainBuffer(&playback_track, &buffer, 0) != 0)
         return;
+    for (unsigned int i = 0; i < 2; i++) {
+        struct sample_queue *q = &outputs[i].fm_queue;
+        if (q->count > FM_HIGH_SAMPLES) {
+            while (q->count > FM_PREFILL_SAMPLES)
+                queue_pop(q);
+        }
+    }
     for (size_t n = 0; n < buffer.frameCount; n++) {
         buffer.i16[2 * n] = output_sample(SINK_SPK);
         buffer.i16[2 * n + 1] = output_sample(SINK_RTX);
