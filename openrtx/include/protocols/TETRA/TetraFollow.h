@@ -121,6 +121,20 @@ struct tetraFollowCallInfo {
     long long lastSeen; /**< Last event or allocation, ms */
 };
 
+/** Why tetraFollow_retune() declined a call */
+enum tetraFollowDecline {
+    TETRA_FOLLOW_TAKEN = 0,  /**< Not declined */
+    TETRA_FOLLOW_UNPLAYABLE, /**< Encrypted, or not speech */
+    TETRA_FOLLOW_BUSY,       /**< Another call of the same or a higher
+                                   priority is being followed */
+    TETRA_FOLLOW_AWAY,       /**< Away on another carrier: a higher
+                                   priority call takes over only from the
+                                   main carrier */
+    TETRA_FOLLOW_NO_CARRIER, /**< Its frequency cannot be worked out */
+    TETRA_FOLLOW_HELD,       /**< A higher priority call was active just
+                                   now: staying for its next one */
+};
+
 struct tetraFollow {
     /* Settings */
     uint32_t home;        /**< Main carrier as the radio tunes it, Hz */
@@ -146,6 +160,8 @@ struct tetraFollow {
     uint16_t carrier; /**< Carrier number while away */
     uint32_t freq;    /**< Frequency while away, Hz */
     uint8_t slots;    /**< Timeslots while away */
+    /* Why the last call was declined, for the log */
+    enum tetraFollowDecline declined;
 };
 
 /**

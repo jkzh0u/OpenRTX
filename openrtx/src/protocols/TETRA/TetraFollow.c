@@ -247,6 +247,7 @@ void tetraFollow_traffic(struct tetraFollow *f, uint16_t callId, bool speech,
 bool tetraFollow_retune(struct tetraFollow *f,
                         const struct tetraFollowRetune *r, long long now)
 {
+    f->declined = TETRA_FOLLOW_TAKEN;
     if (r->main) {
         tetraFollow_home(f);
         return true;
@@ -255,8 +256,10 @@ bool tetraFollow_retune(struct tetraFollow *f,
     struct tetraFollowCallInfo *info = findCall(f, r->callId);
     if (info != NULL)
         info->lastSeen = now; /* Its allocation repeated: still going on */
-    if (info != NULL && !playable(f, info->speech, info->encrypted))
+    if (info != NULL && !playable(f, info->speech, info->encrypted)) {
+        f->declined = TETRA_FOLLOW_UNPLAYABLE;
         return false;
+    }
 
     uint8_t priority = r->priority;
     if (info != NULL && info->priority > priority)
@@ -264,14 +267,18 @@ bool tetraFollow_retune(struct tetraFollow *f,
     bool preempt = false;
     if (f->selected && f->callId != r->callId) {
         /* Only a call of higher priority takes over, from the main carrier */
-        if (priority <= f->selectedPriority || f->away)
+        if (priority <= f->selectedPriority || f->away) {
+            f->declined = f->away ? TETRA_FOLLOW_AWAY : TETRA_FOLLOW_BUSY;
             return false;
+        }
         preempt = true;
     }
 
     uint32_t freq = tetraFollow_carrierFreq(f->home, r->mainFreq, r->freq);
-    if (freq == 0)
+    if (freq == 0) {
+        f->declined = TETRA_FOLLOW_NO_CARRIER;
         return false;
+    }
 
     /*
      * A call of higher priority was active just now: stay for its next
@@ -284,6 +291,7 @@ bool tetraFollow_retune(struct tetraFollow *f,
             if (info != NULL)
                 info->joined = false;
         }
+        f->declined = TETRA_FOLLOW_HELD;
         return false;
     }
 

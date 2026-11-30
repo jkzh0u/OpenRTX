@@ -791,3 +791,39 @@ TEST_CASE("TETRA follower does not join a call it has not seen lately",
         requireAway(f, OTHER, 0x1);
     }
 }
+
+TEST_CASE("TETRA follower says why it declines a call", "[tetra][follow]")
+{
+    tetraFollow f;
+    tetraFollow_init(&f, HOME);
+
+    SECTION("encrypted")
+    {
+        tetraFollowCall c = makeCallAt(TETRA_FOLLOW_UPDATE, 100, OTHER_CARRIER,
+                                       OTHER, 0x1);
+        c.encrypted = true;
+        tetraFollow_call(&f, &c, 0);
+        tetraFollowRetune r = makeRetune(100, OTHER_CARRIER, OTHER, 0x1);
+        REQUIRE_FALSE(tetraFollow_retune(&f, &r, 10));
+        REQUIRE(f.declined == TETRA_FOLLOW_UNPLAYABLE);
+    }
+
+    SECTION("following another call, then taken")
+    {
+        tetraFollowRetune a = makeRetune(100, OTHER_CARRIER, OTHER, 0x1);
+        REQUIRE(tetraFollow_retune(&f, &a, 0));
+        REQUIRE(f.declined == TETRA_FOLLOW_TAKEN);
+        tetraFollowRetune b = makeRetune(200, OTHER_CARRIER, OTHER, 0x2);
+        REQUIRE_FALSE(tetraFollow_retune(&f, &b, 10));
+        REQUIRE(f.declined == TETRA_FOLLOW_AWAY);
+    }
+
+    SECTION("carrier unknown")
+    {
+        tetraFollowRetune r = makeRetune(100, OTHER_CARRIER, OTHER, 0x1);
+        r.mainFreq = 0;
+        r.freq = 0;
+        REQUIRE_FALSE(tetraFollow_retune(&f, &r, 0));
+        REQUIRE(f.declined == TETRA_FOLLOW_NO_CARRIER);
+    }
+}
