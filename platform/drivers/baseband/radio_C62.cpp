@@ -16,6 +16,9 @@
 #include <string>
 
 #include "drivers/baseband/BK4819.h"
+#ifdef CONFIG_BCAST_FM
+#include "drivers/I2C/i2c_bitbang.h"
+#endif
 #include "radioUtils.h"
 #ifdef C62_BASEBAND_DUMP
 #include "../audio/baseband_dump_c62.h"
@@ -211,6 +214,13 @@ void radio_init(const rtxStatus_t *rtxState)
     radioMode = OPMODE_FM;
 
     BK4819_SetAF(&c62_bk4819, 0);
+
+#ifdef CONFIG_BCAST_FM
+    /* The BK1080's bit-banged bus, chip powered off until the FM radio */
+    i2cBitbang_init(c62_bk1080.i2c);
+    gpioPin_setMode(&c62_bk1080.pwr, OUTPUT);
+    gpioPin_set(&c62_bk1080.pwr);
+#endif
 
     gpioDev_setMode(&c62_bk4819_gpio, GPIO_VHF_RX_LNA, OUTPUT_ACTIVE_LOW);
     gpioDev_setMode(&c62_bk4819_gpio, GPIO_UHF_RX_LNA, OUTPUT_ACTIVE_LOW);

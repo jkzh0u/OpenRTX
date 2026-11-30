@@ -12,7 +12,15 @@
 /**
  * Threads' stack sizes
  */
+#if defined(PLATFORM_C62)
+/*
+ * The C62 screens measure and format text in nested helpers (TETRA idle,
+ * call and log screens): newlib's snprintf alone takes about 1 KB.
+ */
+#define UI_THREAD_STKSIZE     6144
+#else
 #define UI_THREAD_STKSIZE     2048
+#endif
 #if defined(PLATFORM_C62) && defined(CONFIG_TETRA)
 /*
  * The TETRA mode decodes in the rtx thread: libtetra needs up to about 1.5

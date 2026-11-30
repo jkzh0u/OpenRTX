@@ -13,6 +13,7 @@
 #include <string.h>
 #include <zephyr/kernel.h>
 #include "interfaces/selftest.h"
+#include "core/bcast.h"
 #include "core/chlist.h"
 #include "core/memch.h"
 #include "core/state.h"
@@ -95,9 +96,19 @@ size_t selftest_run(struct selftestItem *items, size_t max)
 
 #ifdef CONFIG_BCAST_FM
     {
-        /* Register 1 is the chip ID */
+        /*
+         * Register 1 is the chip ID. The chip is powered only while the FM
+         * radio plays: power it for the read, then off again.
+         */
         ITEM("FM chip");
+        bool off = !bcast_requested();
+        if (off) {
+            gpioPin_clear(&c62_bk1080.pwr);
+            k_msleep(50);
+        }
         uint16_t id = BK1080_ReadRegister(&c62_bk1080, (BK1080_Register_t)1);
+        if (off)
+            gpioPin_set(&c62_bk1080.pwr);
         snprintf(it->value, sizeof(it->value), "ID %04x", id);
         it->result = (id == 0x1080) ? SELFTEST_PASS : SELFTEST_FAIL;
     }
