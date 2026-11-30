@@ -48,6 +48,12 @@ void state_init()
         state.channel = cps_getDefaultChannel();
     }
 
+    /*
+     * The VFO is stored from the current channel, maybe a receive-only one
+     * of a channel list: the VFO itself can always transmit
+     */
+    state.channel.rx_only = 0;
+
 /*
      * Initialise remaining fields
      */
@@ -112,6 +118,7 @@ static void saveOnChange()
     settings = state.settings;
     vfo = state.channel;
     pthread_mutex_unlock(&state_mutex);
+    vfo.rx_only = 0; /* As at state_init() */
 
     // Never store a brightness of 0, as in state_terminate()
     if (settings.brightness == 0)
