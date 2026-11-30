@@ -77,7 +77,6 @@ void _ui_drawFastCopy(ui_state_t *ui_state);
 void _ui_drawSpectrum(ui_state_t *ui_state);
 void _ui_drawBcast(ui_state_t *ui_state);
 void _ui_drawReplay(void);
-void _ui_drawTetraSaved(ui_state_t *ui_state);
 void _ui_drawTetraMessages(ui_state_t *ui_state);
 void _ui_drawTetraActivity(ui_state_t *ui_state);
 void _ui_drawTetraActivityDetail(ui_state_t *ui_state);
@@ -671,8 +670,9 @@ static void draw(const char *name, enum screen screen)
         ui.msg_sel = 0;
         _ui_drawTetraMessage(&ui);
     } else if (screen == SCREEN_SAVED) {
-        ui.saved_sel = 1;
-        _ui_drawTetraSaved(&ui);
+        /* The calls list, saved ones among them */
+        ui.menu_selected = 1;
+        _ui_drawTetraRecent(&ui);
     } else if (screen == SCREEN_VFO_INPUT) {
         ui.input_position = inputDigits;
         ui.new_rx_frequency = inputHz;
@@ -864,8 +864,15 @@ static void tetraScenes(unsigned mcc, unsigned mnc, uint32_t group,
     tetraCalls_note(&tetra.recent, group, 100253, true, true, false,
                     now - 95000);
     scene("tetra-7-last-heard", false);
+    /* A name too long for the line: it scrolls, the age held on the right */
+    tetraCalls_note(&tetra.recent, 101011, 0, true, true, false, now - 32000);
+    scene("tetra-7b-last-heard-long", false);
     draw("tetra-8-recent", SCREEN_RECENT);
     draw("tetra-8b-recent-detail", SCREEN_DETAIL);
+    /* A saved call in detail: plays from here */
+    scroll = 3;
+    draw("tetra-8c-saved-detail", SCREEN_DETAIL);
+    scroll = 0;
 
     /* Just moved to another cell */
     tetra.cellChanged = now - 1000;

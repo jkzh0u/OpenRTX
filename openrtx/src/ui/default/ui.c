@@ -787,7 +787,6 @@ extern void _ui_drawTetraRecent(ui_state_t *ui_state);
 extern void _ui_drawTetraFieldTest(ui_state_t *ui_state);
 extern void _ui_drawSettingsTetra(ui_state_t *ui_state);
 extern uint32_t _ui_tetraHoldCandidate(void);
-extern uint32_t _ui_tetraRecentSsi(uint8_t index);
 extern void _ui_drawTetraRecentDetail(ui_state_t *ui_state);
 extern void _ui_drawTetraMessages(ui_state_t *ui_state);
 extern void _ui_drawTetraMessage(ui_state_t *ui_state);
@@ -886,6 +885,7 @@ static void _ui_tetraShortKey(keyboard_t key)
     {
         ui_state.last_main_state = state.ui_screen;
         ui_state.menu_selected = 0;
+        ui_state.calls_from_menu = false;
         state.ui_screen = TETRA_RECENT;
     }
     else if(tetraIds_held() != 0)
@@ -1560,6 +1560,90 @@ static int _ui_fsm_enterMemory(bool *sync_rtx)
 }
 
 /**
+ * A mode change on the main screens goes to the new mode's own place, not
+ * the frequency in use (GMRS 1 in T mode, a TETRA carrier in FM): in memory
+ * mode its last channel, or its first; in VFO mode its last VFO, or the
+ * frequency of its first channel.
+ *
+ * @return false if the mode has no place of its own (M17, or no channel
+ * of that mode): the frequency in use is kept.
+ */
+static bool _ui_fsm_toModePlace(uint8_t from, uint8_t to, bool *sync_rtx)
+{
+    if((from > OPMODE_TETRA) || (to > OPMODE_TETRA))
+        return false;
+
+    if(state.ui_screen == MAIN_MEM)
+    {
+        memoryIndexOfMode[from] = state.channel_index;
+        int32_t start = (memoryIndexOfMode[to] >= 0) ? memoryIndexOfMode[to]
+                                                     : 0;
+        int32_t idx = _ui_memoryChannelOfMode(start, 1, to);
+        if(idx < 0)
+            return false;
+        return _ui_fsm_loadChannel((int16_t)idx, sync_rtx) != -1;
+    }
+
+    vfoOfMode[from] = state.channel;
+    vfoOfModeSet[from] = true;
+    if(vfoOfModeSet[to])
+    {
+        state.channel = vfoOfMode[to];
+    }
+    else
+    {
+        channel_t ch;
+        int32_t idx = _ui_memoryChannelOfMode(0, 1, to);
+        if((idx < 0) || (_ui_readMemoryChannel(idx, &ch) == -1))
+            return false;
+        state.channel = ch;
+        state.channel.name[0] = '\0';
+        state.channel.rx_only = 0;
+    }
+    state.vfo_channel = state.channel;
+    *sync_rtx = true;
+    return true;
+}
+
+/**
+ * At power on: the frequency kept from the last power off, if it is a
+ * channel of another mode (T mode on GMRS 1, FM on a TETRA carrier, as kept
+ * by firmware before modes had places of their own), is replaced by the
+ * first channel of the mode in use.
+ */
+static void _ui_checkStartChannel(void)
+{
+    uint8_t mode = state.channel.mode;
+    if((mode != OPMODE_FM) && (mode != OPMODE_TETRA))
+        return;
+
+    uint16_t count = _ui_scanChannelCount();
+    bool own = false, other = false;
+    channel_t ch;
+    for(uint16_t i = 0; i < count; i++)
+    {
+        if(_ui_readMemoryChannel(i, &ch) == -1)
+            break;
+        if(ch.rx_frequency != state.channel.rx_frequency)
+            continue;
+        if(ch.mode == mode)
+            own = true;
+        else
+            other = true;
+    }
+    if(!other || own)
+        return;
+
+    int32_t idx = _ui_memoryChannelOfMode(0, 1, mode);
+    if((idx < 0) || (_ui_readMemoryChannel(idx, &ch) == -1))
+        return;
+    state.channel = ch;
+    state.channel.name[0] = '\0';
+    state.channel.rx_only = 0;
+    state.vfo_channel = state.channel;
+}
+
+/**
  * Up or down in memory mode: the next channel of the same mode.
  *
  * @param dir: +1 or -1.
@@ -1866,72 +1950,164 @@ static void _ui_spectrumKey(kbd_msg_t msg, bool *sync_rtx)
 }
 #endif
 
-#ifdef CONFIG_TETRA_CALLREC
-/* In ui_main.c */
-extern void _ui_drawTetraSaved(ui_state_t *ui_state);
 static void _ui_menuBack(uint8_t prev_state);
 
-/**
- * Keys of the saved calls: up / down select, green plays (on the one
- * playing: stops), held twice deletes, red stops or goes back. Green acts
- * when let go, so that holding it only arms the delete.
- */
-static void _ui_tetraSavedKey(kbd_msg_t msg)
+#ifdef CONFIG_TETRA
+/** Leave the calls list: to the menu or the main screen it came from */
+static void _ui_callsLeave(void)
 {
-    static bool greenHeld;
-    uint16_t count = callStore_count();
+    if(ui_state.calls_from_menu)
+        _ui_menuBack(MENU_TOP);
+    else
+        state.ui_screen = ui_state.last_main_state;
+}
+
+#ifdef CONFIG_TETRA_CALLREC
+/** @return the saved call playing, 0 if none */
+static uint32_t _ui_callPlaying(void)
+{
     uint32_t seq = 0;
     uint16_t played, length;
-    bool playing = tetraCallRec_playing(&seq, &played, &length);
-    struct callStoreInfo ci;
+    return tetraCallRec_playing(&seq, &played, &length) ? seq : 0;
+}
+#endif
 
-    if (greenHeld && (msg.keys & KEY_ENTER) == 0) {
-        greenHeld = false;
-        ui_state.saved_delete_armed = false;
-        if (callStore_info(ui_state.saved_sel, &ci)) {
-            if (playing && seq == ci.seq)
-                tetraCallRec_stop();
-            else
-                tetraCallRec_play(ci.seq);
-        }
-        if (msg.keys == 0)
-            return;
+/**
+ * Keys of the calls list: up / down select, green shows one in detail,
+ * red or 0 goes back (red first stops a saved call playing).
+ */
+static void _ui_callsKey(kbd_msg_t msg)
+{
+    if(msg.long_press)
+        return;
+
+    uint16_t count = _ui_callCount();
+    if(msg.keys & (KEY_UP | KNOB_LEFT))
+    {
+        if(ui_state.menu_selected > 0)
+            ui_state.menu_selected--;
     }
-
-    if (msg.long_press) {
-        if (greenHeld && (msg.keys & KEY_ENTER)) {
-            greenHeld = false;
-            if (!ui_state.saved_delete_armed) {
-                ui_state.saved_delete_armed = true;
-            } else if (callStore_info(ui_state.saved_sel, &ci)) {
-                if (playing && seq == ci.seq)
-                    tetraCallRec_stop();
-                callStore_delete(ci.seq);
-                ui_state.saved_delete_armed = false;
-                count = callStore_count();
-                if (ui_state.saved_sel >= count && count > 0)
-                    ui_state.saved_sel = count - 1;
-            }
+    else if(msg.keys & (KEY_DOWN | KNOB_RIGHT))
+    {
+        if(ui_state.menu_selected + 1 < count)
+            ui_state.menu_selected++;
+    }
+    else if(msg.keys & KEY_ENTER)
+    {
+        if(ui_state.menu_selected < count)
+        {
+            ui_state.saved_delete_armed = false;
+            state.ui_screen = TETRA_RECENT_DETAIL;
         }
+    }
+    else if(msg.keys & (KEY_ESC | KEY_0))
+    {
+        #ifdef CONFIG_TETRA_CALLREC
+        if((msg.keys & KEY_ESC) && _ui_callPlaying() != 0)
+        {
+            tetraCallRec_stop();
+            return;
+        }
+        #endif
+        _ui_callsLeave();
+    }
+}
+
+/** Hold the talkgroup (or radio) of a call, back on the main screen */
+static void _ui_callHold(const struct uiCall *c)
+{
+    uint32_t ssi = (c->dst != 0) ? c->dst : c->src;
+    if(ssi != 0)
+        tetraIds_hold(ssi);
+    state.ui_screen = ui_state.calls_from_menu ? MAIN_VFO
+                                               : ui_state.last_main_state;
+}
+
+/**
+ * Keys of one call in detail. Green, when let go: plays a saved call (on
+ * the one playing: stops), else holds its talkgroup. Held twice: deletes
+ * the recording. # holds the talkgroup. Red stops it playing, else goes
+ * back to the list.
+ */
+static void _ui_callDetailKey(kbd_msg_t msg)
+{
+    static bool greenHeld;
+    struct uiCall c;
+
+    if(!_ui_callAt(ui_state.menu_selected, &c))
+    {
+        greenHeld = false;
+        if(msg.keys & KEY_ESC)
+            state.ui_screen = TETRA_RECENT;
         return;
     }
 
-    if (msg.keys & KEY_ENTER) {
-        greenHeld = true;
-    } else if (msg.keys & (KEY_UP | KNOB_LEFT)) {
+    #ifdef CONFIG_TETRA_CALLREC
+    uint32_t seq = _ui_callPlaying();
+    #endif
+
+    if(greenHeld && (msg.keys & KEY_ENTER) == 0)
+    {
+        greenHeld = false;
         ui_state.saved_delete_armed = false;
-        if (ui_state.saved_sel > 0)
-            ui_state.saved_sel--;
-    } else if (msg.keys & (KEY_DOWN | KNOB_RIGHT)) {
-        ui_state.saved_delete_armed = false;
-        if (ui_state.saved_sel + 1 < count)
-            ui_state.saved_sel++;
-    } else if (msg.keys & KEY_ESC) {
-        ui_state.saved_delete_armed = false;
-        if (playing)
-            tetraCallRec_stop();
+        #ifdef CONFIG_TETRA_CALLREC
+        if(c.saved)
+        {
+            if(seq == c.seq)
+                tetraCallRec_stop();
+            else
+                tetraCallRec_play(c.seq);
+        }
         else
-            _ui_menuBack(MENU_TOP);
+        #endif
+        _ui_callHold(&c);
+        if(msg.keys == 0)
+            return;
+    }
+
+    if(msg.long_press)
+    {
+        #ifdef CONFIG_TETRA_CALLREC
+        if(greenHeld && (msg.keys & KEY_ENTER) && c.saved)
+        {
+            if(!ui_state.saved_delete_armed)
+            {
+                ui_state.saved_delete_armed = true;
+            }
+            else
+            {
+                if(seq == c.seq)
+                    tetraCallRec_stop();
+                callStore_delete(c.seq);
+                ui_state.saved_delete_armed = false;
+                state.ui_screen = TETRA_RECENT;
+            }
+        }
+        #endif
+        greenHeld = false;
+        return;
+    }
+
+    if(msg.keys & KEY_ENTER)
+    {
+        greenHeld = true;
+    }
+    else if(msg.keys & KEY_HASH)
+    {
+        ui_state.saved_delete_armed = false;
+        _ui_callHold(&c);
+    }
+    else if(msg.keys & KEY_ESC)
+    {
+        ui_state.saved_delete_armed = false;
+        #ifdef CONFIG_TETRA_CALLREC
+        if(seq != 0)
+        {
+            tetraCallRec_stop();
+            return;
+        }
+        #endif
+        state.ui_screen = TETRA_RECENT;
     }
 }
 #endif
@@ -2008,6 +2184,7 @@ static bool _ui_torchKey(kbd_msg_t msg)
 
 /* In ui_modes.c */
 extern void _ui_drawReplay(void);
+extern long long replayNothingUntil;
 
 /**
  * P2 on the main screens and the FM radio: instant replay of the last
@@ -2031,6 +2208,10 @@ static bool _ui_replayKey(kbd_msg_t msg)
 
     if (pending && (msg.keys & KEY_F2) == 0) {
         pending = false;
+        struct replayStatus r;
+        replay_get(&r);
+        if (r.count == 0)
+            replayNothingUntil = getTick() + 2000;
         replay_play();
         return msg.keys == 0;
     }
@@ -2655,7 +2836,15 @@ static void _ui_cycleMode(bool *sync_rtx, enum vpQueueFlags queueFlags)
     // An unknown mode goes back to the first, so that it is not locked out
     while((i < count) && (modes[i] != state.channel.mode))
         i++;
-    state.channel.mode = modes[(i + 1) % count];
+    uint8_t next = modes[(i + 1) % count];
+    #ifdef UI_MEMORY_BY_MODE
+    if(_ui_fsm_toModePlace(state.channel.mode, next, sync_rtx))
+    {
+        vp_announceRadioMode(state.channel.mode, queueFlags);
+        return;
+    }
+    #endif
+    state.channel.mode = next;
     *sync_rtx = true;
     vp_announceRadioMode(state.channel.mode, queueFlags);
 }
@@ -2799,6 +2988,79 @@ static bool _ui_memNumberKeys(kbd_msg_t msg, bool *sync_rtx)
     memPendingKey = number;
     return true;
 }
+
+#ifdef CONFIG_UI_FM_SCREEN
+/* VFO screen: a number pressed, typed when let go before its long press */
+static keyboard_t vfoPendingKey;
+
+/** Start typing a frequency in the VFO, with its first digit */
+static void _ui_vfoStartInput(uint8_t digit)
+{
+    state.ui_screen = MAIN_VFO_INPUT;
+    ui_state.input_position = 1;
+    ui_state.input_set = SET_RX;
+    vp_announceInputReceiveOrTransmit(false, vpqInit);
+    vp_queueInteger(digit);
+    vp_play();
+    ui_state.new_tx_frequency = 0;
+    ui_state.input_number = digit;
+    ui_state.new_rx_frequency = _ui_freq_add_digit(0, ui_state.input_position,
+                                                   digit);
+}
+
+/**
+ * Number keys on the VFO screen: a short press starts typing a frequency
+ * when let go; a long one does its shortcut (long 0 in FM: scan) and types
+ * nothing, so holding 5 to change mode does not show a frequency typed.
+ *
+ * @return true if the key was used.
+ */
+static bool _ui_vfoNumberKeys(kbd_msg_t msg, bool *sync_rtx)
+{
+    if((vfoPendingKey != 0) && ((msg.keys & vfoPendingKey) == 0))
+    {
+        uint8_t digit = (uint8_t)__builtin_ctz(vfoPendingKey);
+        vfoPendingKey = 0;
+        _ui_vfoStartInput(digit);
+        if(msg.keys == 0)
+            return true;
+    }
+
+    keyboard_t number = msg.keys & KBD_NUM_MASK;
+    bool oneNumber = (number != 0) && (msg.keys == number)
+                  && ((number & (number - 1)) == 0);
+    if(!oneNumber)
+    {
+        if(msg.keys != 0)
+            vfoPendingKey = 0;
+        return false;
+    }
+
+    uint8_t digit = input_getPressedNumber(msg);
+    #ifdef CONFIG_TETRA
+    // In T mode 0 is the recent calls key (_ui_tetraKeys())
+    if((digit == 0) && (state.channel.mode == OPMODE_TETRA))
+        return false;
+    #endif
+
+    if(msg.long_press)
+    {
+        vfoPendingKey = 0;
+        #ifdef CONFIG_SCAN
+        if((digit == 0) && (state.channel.mode == OPMODE_FM))
+        {
+            _ui_scanStart(sync_rtx);
+            return true;
+        }
+        #endif
+        _ui_fsm_menuMacro(msg, sync_rtx);
+        return true;
+    }
+
+    vfoPendingKey = number;
+    return true;
+}
+#endif
 
 static void _ui_fsm_menuMacro(kbd_msg_t msg, bool *sync_rtx)
 {
@@ -3207,6 +3469,9 @@ void ui_init()
             tetraIds_stepFilter(1);
     }
 #endif
+#ifdef UI_MEMORY_BY_MODE
+    _ui_checkStartChannel();
+#endif
 }
 
 void ui_drawSplashScreen()
@@ -3497,6 +3762,13 @@ void ui_updateFSM(bool *sync_rtx)
                     if(_ui_tetraKeys(msg))
                     {
                         // TETRA filter, hold, line 1 or recent calls
+                    }
+                    else
+                    #endif
+                    #ifdef CONFIG_UI_FM_SCREEN
+                    if(_ui_vfoNumberKeys(msg, sync_rtx))
+                    {
+                        // A frequency typed on release, or a long shortcut
                     }
                     else
                     #endif
@@ -3900,43 +4172,13 @@ void ui_updateFSM(bool *sync_rtx)
                 break;
             #endif
             #ifdef CONFIG_TETRA
-            // TETRA recent calls: Enter holds the selected one
+            // The calls, heard and saved: Enter shows one in detail
             case TETRA_RECENT:
-                if(msg.long_press)
-                    break;
-                if(msg.keys & KEY_UP || msg.keys & KNOB_LEFT)
-                {
-                    if(ui_state.menu_selected > 0)
-                        ui_state.menu_selected--;
-                }
-                else if(msg.keys & KEY_DOWN || msg.keys & KNOB_RIGHT)
-                {
-                    if(_ui_tetraRecentSsi(ui_state.menu_selected + 1) != 0)
-                        ui_state.menu_selected++;
-                }
-                else if(msg.keys & KEY_ENTER)
-                {
-                    if(_ui_tetraRecentSsi(ui_state.menu_selected) != 0)
-                        state.ui_screen = TETRA_RECENT_DETAIL;
-                }
-                else if(msg.keys & (KEY_ESC | KEY_0))
-                {
-                    state.ui_screen = ui_state.last_main_state;
-                }
+                _ui_callsKey(msg);
                 break;
-            // One recent call in detail: Enter holds it
+            // One call in detail: plays a saved one, holds its talkgroup
             case TETRA_RECENT_DETAIL:
-                if(msg.long_press)
-                    break;
-                if(msg.keys & KEY_ENTER)
-                {
-                    tetraIds_hold(_ui_tetraRecentSsi(ui_state.menu_selected));
-                    state.ui_screen = ui_state.last_main_state;
-                }
-                else if(msg.keys & KEY_ESC)
-                {
-                    state.ui_screen = TETRA_RECENT;
-                }
+                _ui_callDetailKey(msg);
                 break;
             // TETRA field test: scrolls; Enter searches for the best signal
             case TETRA_FIELD_TEST:
@@ -4001,9 +4243,10 @@ void ui_updateFSM(bool *sync_rtx)
 #endif
 #ifdef CONFIG_TETRA_CALLREC
                         case M_SAVED_CALLS:
-                            ui_state.saved_sel = 0;
+                            // The calls list, heard and saved
                             ui_state.saved_delete_armed = false;
-                            state.ui_screen = TETRA_SAVED;
+                            ui_state.calls_from_menu = true;
+                            state.ui_screen = TETRA_RECENT;
                             break;
 #endif
                         case M_SETTINGS:
@@ -4690,11 +4933,6 @@ void ui_updateFSM(bool *sync_rtx)
                 break;
             #endif
 
-            #ifdef CONFIG_TETRA_CALLREC
-            case TETRA_SAVED:
-                _ui_tetraSavedKey(msg);
-                break;
-            #endif
 
             #ifdef CONFIG_TETRA
             // Messages: up / down select, green opens one, red goes back
@@ -5071,11 +5309,6 @@ bool ui_updateGUI()
 #ifdef CONFIG_BCAST_FM
         case BCAST_FM:
             _ui_drawBcast(&ui_state);
-            break;
-#endif
-#ifdef CONFIG_TETRA_CALLREC
-        case TETRA_SAVED:
-            _ui_drawTetraSaved(&ui_state);
             break;
 #endif
 #ifdef CONFIG_TETRA

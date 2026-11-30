@@ -840,11 +840,23 @@ void _ui_drawBcast(ui_state_t *ui_state)
  * Instant replay playing: an amber banner over the top bar, with which
  * transmission (1 the last) of how many, and how far into it.
  */
+/* P2 with nothing kept: say so on the banner until then (ms) */
+long long replayNothingUntil;
+
 void _ui_drawReplay(void)
 {
     struct replayStatus r;
 
     replay_get(&r);
+    if (!r.playing && getTick() < replayNothingUntil) {
+        uint16_t h = layout.top_h;
+        point_t origin = { 0, 0 };
+        gfx_drawRect(origin, CONFIG_SCREEN_WIDTH, h, mdMuted, true);
+        point_t pos = { 0, (uint16_t)(layout.top_pos.y) };
+        gfx_print(pos, layout.top_font, TEXT_ALIGN_CENTER, color_black,
+                  "Nothing to replay yet");
+        return;
+    }
     if (!r.playing)
         return;
 

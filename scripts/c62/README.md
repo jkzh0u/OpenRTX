@@ -82,9 +82,8 @@ On the main screen, in any mode:
 | **Red** (ESC) | FM: switch between VFO mode (a frequency) and memory mode (the channel list), FM channels only. T mode: search for the best signal, as long **0** |
 | Long **Red** | T mode: switch between VFO mode and memory mode, TETRA channels only |
 | **Up** / **Down** (round key) | VFO: step the frequency. Memory: next / previous channel of the same mode, round from the last to the first |
-| **0** to **9** | VFO: type a frequency, then **Enter**. Memory: type a channel number, see below |
-| Long **1** to **9** | Memory: the side key shortcut of that number, without the side key. Long **9** also unlocks the keypad |
-| Long **5** | VFO: change mode, if 5 is the first digit typed (it is then dropped) |
+| **0** to **9** | VFO: type a frequency, on the big line; it tunes after the 7th digit, **Enter** tunes early. Memory: type a channel number, see below. Both act when the key is let go |
+| Long **1** to **9** | VFO and memory: the side key shortcut of that number, without the side key, and nothing typed. Long **9** also unlocks the keypad |
 | Long **\*** | FM: fast copy, read the channel of a radio keyed next to this one (section 10) |
 | Long **0** | FM: scan the memory channels, or in VFO mode the band (section 10) |
 | **P1** | Torch (the white LED on top) on / off, on any screen, even with the display asleep |
@@ -119,14 +118,23 @@ In T mode, on the main screen:
 |---|---|---|
 | **#** | Next talkgroup filter, or release a held talkgroup | Hold the current call's talkgroup, or the last one heard. Again to release |
 | **\*** | Previous talkgroup filter, or release a held talkgroup | Line 1: switch between the last call heard and the signal figures |
-| **0** | Recent calls | Search the known carriers for the best signal |
+| **0** | The calls list, heard and saved | Search the known carriers for the best signal |
 
-The recent calls list shows how long ago each call was on the right,
-alarms in red and a lock before encrypted calls. **Up** / **Down** to
-scroll, **Enter** to see the
-selected call in detail (who talked last, how many times it was heard, when
-it was first heard), **ESC** or **0** to go back. In the detail, **Enter**
-holds that talkgroup and **ESC** goes back to the list.
+**0** opens the calls list: the calls heard since power on and the calls
+saved on the radio (Saved calls below), as one list, newest first. A saved
+call heard since power on is one row with its call. Each row has the
+talkgroup by name (alarms in red, a lock before encrypted calls) and, for a
+saved call, its length in green; below it how long ago (or the date and
+time, for older saved calls) and who talked. **Up** / **Down** to scroll,
+**Enter** to see the selected call in detail: who talked, how many times it
+was heard, when, and whether it is saved. **ESC** or **0** goes back.
+
+| In the detail | Does |
+|---|---|
+| **Green** | A saved call: play it (the top line shows how far), on the one playing stop. A call not saved: hold its talkgroup |
+| **#** | Hold its talkgroup, back to the main screen |
+| Hold **green**, twice | Delete the recording (the top line asks for the second hold) |
+| **ESC** | Stop playing, or back to the list |
 
 A short press of **#**, **\*** or **0** acts when you let go of the key, so
 that holding it does only the long press.
@@ -579,20 +587,13 @@ With **Settings** > **TETRA** > Save calls on, the calls heard with
 speech are kept on the radio: all of them, those to talkgroups marked
 `TF_SAVE` in the channel list (Marked), or those the talkgroup filter lets
 through (Filter). Keeping only the ones you care about makes the room last
-much longer. **Menu** > **Saved calls** lists them,
-newest first: the talkgroup by name and the length, then the date and time
-(the network's time, which TTC sends; for calls today, how long ago, like
-`5 min ago`; `#` and a number if the network has not sent the time) and
-who talked first.
+much longer. They are in the calls list (**0** in T mode, or **Menu** >
+**Saved calls**) with the calls heard since power on: the length in green,
+the date and time (the network's time, which TTC sends; for calls today, how
+long ago, like `5 min ago`) and who talked first. **Enter** on one, then
+**green** plays it; hold **green** twice to delete it.
 
-| Key | Does |
-|---|---|
-| **Up** / **Down** | Select a call |
-| **Green** | Play it (the top line shows how far); on the one playing, stop |
-| Hold **green**, twice | Delete it (the top line asks for the second hold) |
-| **Red** | Stop playing, or back |
-
-A call received meanwhile stops the playback and is heard instead.
+A call received meanwhile does not stop the playback: it is decoded, logged and shown as usual, without its sound; the sound comes back once the playback ends. The same goes for the instant replay (**P2**).
 
 The speech is kept as it arrives, still coded, about 38 kB a minute, and
 decoded again when played, so it sounds as it did live. A call is held in

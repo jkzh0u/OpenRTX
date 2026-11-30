@@ -679,21 +679,56 @@ static void _ui_drawTetraLine1(ui_state_t *ui_state)
         return;
     if (!tetraShowSignal && ts.recent.count > 0) {
         const struct tetraCallEntry *e = &ts.recent.entry[0];
-        char name[24], age[16];
-        if (e->dst != 0)
-            _ui_tetraSsiName(name, sizeof(name), e->dst, e->group);
-        else
-            _ui_tetraSsiName(name, sizeof(name), e->src, false);
-        char suffix[24], text[48];
+        uint32_t ssi = (e->dst != 0) ? e->dst : e->src;
+        char name[24], age[16], suffix[24];
+        _ui_tetraSsiName(name, sizeof(name), ssi, (e->dst != 0) && e->group);
         _ui_tetraAge(age, sizeof(age), now - e->time);
         snprintf(suffix, sizeof(suffix), " %s ago", age);
-        _ui_tetraFit(text, sizeof(text), layout.line1_font,
-                     CONFIG_SCREEN_WIDTH - 2 * layout.horizontal_pad, "", name,
-                     suffix);
-        // The name in the talkgroup colour, the age in grey
-        text[strlen(text) - strlen(suffix)] = '\0';
-        _ui_print2(layout.line1_pos, layout.line1_font, text, tetraGroup,
-                   suffix, tetraMuted);
+
+        uint16_t width = CONFIG_SCREEN_WIDTH - 2 * layout.horizontal_pad;
+        uint16_t ws = _ui_tetraTextWidth(layout.line1_font, suffix);
+        uint16_t wn = _ui_tetraTextWidth(layout.line1_font, name);
+        if (wn + ws <= width) {
+            // The name in the talkgroup colour, the age in grey, centred
+            _ui_print2(layout.line1_pos, layout.line1_font, name, tetraGroup,
+                       suffix, tetraMuted);
+            return;
+        }
+
+        // Too long: the age held on the right, the name scrolling in the
+        // rest of the line, from the start again for another call
+        static uint32_t scrollSsi;
+        static size_t scrollPos;
+        static long long scrollTick;
+        if (ssi != scrollSsi) {
+            scrollSsi = ssi;
+            scrollPos = 0;
+            scrollTick = now;
+        }
+        uint16_t room = width - ws;
+        // As many letters as fit, by the name's own average letter width
+        size_t window = (size_t)room * strlen(name) / wn;
+        char shown[24];
+        if (window > sizeof(shown) - 1)
+            window = sizeof(shown) - 1;
+        if (window < 1)
+            window = 1;
+        scrollTextPeek(name, shown, window + 1, scrollPos);
+        if (now - scrollTick >= 250) {
+            scrollTextAdvance(name, window + 1, &scrollPos);
+            scrollTick = now;
+        }
+        size_t n = strlen(shown);
+        while (n > 0 && _ui_tetraTextWidth(layout.line1_font, shown) > room)
+            shown[--n] = '\0';
+
+        point_t pos = layout.line1_pos;
+        pos.x = layout.horizontal_pad;
+        gfx_print(pos, layout.line1_font, TEXT_ALIGN_LEFT,
+                  _ui_tetraColor(tetraGroup), "%s", shown);
+        pos.x = layout.horizontal_pad + width - ws;
+        gfx_print(pos, layout.line1_font, TEXT_ALIGN_LEFT,
+                  _ui_tetraColor(tetraMuted), "%s", suffix);
         return;
     }
 
@@ -726,46 +761,6 @@ static void _ui_drawTetraMain(ui_state_t *ui_state, bool memory)
 {
     _ui_drawTetraInfo(memory);
     _ui_drawTetraLine1(ui_state);
-}
-
-/**
- * One row of the recent calls: the name, after a lock if the call was
- * encrypted, red for an alarm; its age right-aligned in grey.
- */
-static void _ui_drawTetraRecentRow(const struct tetraCallEntry *e,
-                                   point_t pos, bool selected, long long now)
-{
-    static const color_t alarm = { 240, 60, 50, 255 };
-    static const color_t darkGrey = { 90, 90, 90, 255 };
-    char name[24], age[12], text[32];
-    uint32_t ssi = (e->dst != 0) ? e->dst : e->src;
-    bool isAlarm = tetraIds_isAlarm(e->dst) || tetraIds_isAlarm(e->src);
-    color_t ink = isAlarm ? alarm : (selected ? color_black : color_white);
-
-    if (selected) {
-        // Background under the row, compensating for text height
-        point_t bar = { 0, (uint16_t)(pos.y - layout.menu_h + 3) };
-        gfx_drawRect(bar, CONFIG_SCREEN_WIDTH, layout.menu_h, color_white,
-                     true);
-    }
-
-    _ui_tetraAge(age, sizeof(age), now - e->time);
-    point_t right = { layout.horizontal_pad, pos.y };
-    gfx_print(right, layout.menu_font, TEXT_ALIGN_RIGHT,
-              selected ? darkGrey : tetraMuted, "%s", age);
-
-    uint16_t room = CONFIG_SCREEN_WIDTH - 2 * layout.horizontal_pad - 6
-                  - _ui_tetraTextWidth(layout.menu_font, age);
-    if (e->encrypted) {
-        gfx_drawSymbol(pos, layout.line1_symbol_size, TEXT_ALIGN_LEFT,
-                       tetraWarn, SYMBOL_LOCK);
-        uint16_t lock = gfx_getFontHeight(layout.menu_font) + 2;
-        pos.x += lock;
-        room -= lock;
-    }
-    _ui_tetraSsiName(name, sizeof(name), ssi, e->dst != 0 && e->group);
-    _ui_tetraFit(text, sizeof(text), layout.menu_font, room, "", name, "");
-    gfx_print(pos, layout.menu_font, TEXT_ALIGN_LEFT, ink, "%s", text);
 }
 
 #ifdef CONFIG_TETRA_CALLREC
@@ -828,105 +823,6 @@ static bool _ui_tetraSavedAge(char *buf, size_t len,
     return true;
 }
 
-/**
- * Saved calls, newest first: on each, the talkgroup and its length, then
- * when (network time) and who talked. The one playing is green.
- */
-void _ui_drawTetraSaved(ui_state_t *ui_state)
-{
-    static const color_t green = { 60, 255, 120, 255 };
-    const uint16_t rowH = layout.menu_h + 9;
-    uint16_t count = callStore_count();
-    uint32_t playSeq = 0;
-    uint16_t played = 0, length = 0;
-    bool playing = tetraCallRec_playing(&playSeq, &played, &length);
-
-    gfx_clearScreen();
-    if (playing)
-        gfx_print(layout.top_pos, layout.top_font, TEXT_ALIGN_CENTER, green,
-                  "Playing %u:%02u/%u:%02u", played / 60, played % 60,
-                  length / 60, length % 60);
-    else if (ui_state->saved_delete_armed)
-        gfx_print(layout.top_pos, layout.top_font, TEXT_ALIGN_CENTER,
-                  tetraWarn, "Hold green: delete");
-    else
-        gfx_print(layout.top_pos, layout.top_font, TEXT_ALIGN_CENTER,
-                  color_white, "Saved calls");
-
-    if (count == 0) {
-        gfx_print(layout.line2_pos, layout.line2_font, TEXT_ALIGN_CENTER,
-                  color_white, "None yet");
-        if (last_state.settings.tetraSaveCalls) {
-            gfx_print(layout.line3_pos, FONT_SIZE_6PT, TEXT_ALIGN_CENTER,
-                      tetraMuted, "calls heard are saved");
-        } else {
-            gfx_print(layout.line3_pos, FONT_SIZE_6PT, TEXT_ALIGN_CENTER,
-                      tetraMuted, "turn it on in Settings");
-            gfx_print(layout.line4_pos, FONT_SIZE_6PT, TEXT_ALIGN_CENTER,
-                      tetraMuted, "> TETRA > Save calls");
-        }
-        return;
-    }
-
-    uint16_t rows = (CONFIG_SCREEN_HEIGHT - layout.line1_pos.y + layout.menu_h)
-                  / rowH;
-    if (rows == 0)
-        rows = 1;
-    uint16_t sel = ui_state->saved_sel;
-    uint16_t first = _ui_listFirst(sel, rows, count);
-    point_t pos = layout.line1_pos;
-
-    for (uint16_t n = first; n < count && n < first + rows; n++) {
-        struct callStoreInfo ci;
-        if (!callStore_info(n, &ci))
-            break;
-        bool selected = n == sel;
-        bool on = playing && ci.seq == playSeq;
-        color_t ink = selected ? color_black : (on ? green : color_white);
-        color_t small = selected ? color_black : tetraMuted;
-        char name[24], when[32], who[24], len[16];
-
-        if (selected) {
-            point_t bar = { 0, (uint16_t)(pos.y - layout.menu_h + 3) };
-            gfx_drawRect(bar, CONFIG_SCREEN_WIDTH, rowH, color_white, true);
-        }
-
-        uint32_t sec = ci.frames * 30 / 1000;
-        snprintf(len, sizeof(len), "%lu:%02lu", (unsigned long)(sec / 60),
-                 (unsigned long)(sec % 60));
-        point_t right = { layout.horizontal_pad, pos.y };
-        gfx_print(right, layout.menu_font, TEXT_ALIGN_RIGHT, small, "%s", len);
-        uint16_t room = CONFIG_SCREEN_WIDTH - 2 * layout.horizontal_pad - 6
-                      - _ui_tetraTextWidth(layout.menu_font, len);
-        _ui_tetraSsiName(name, sizeof(name), ci.dst,
-                         (ci.flags & CALLSTORE_GROUP) != 0);
-        char fitted[32];
-        _ui_tetraFit(fitted, sizeof(fitted), layout.menu_font, room, "", name,
-                     "");
-        point_t left = { layout.horizontal_pad, pos.y };
-        gfx_print(left, layout.menu_font, TEXT_ALIGN_LEFT, ink, "%s", fitted);
-
-        /* When (how long ago if today), and who talked first */
-        if (_ui_tetraSavedAge(when, sizeof(when), &ci)) {
-            /* "5 min ago" */
-        } else if (ci.year != 0) {
-            char date[10];
-            _ui_tetraDate(date, sizeof(date), ci.year, ci.dayOfYear);
-            snprintf(when, sizeof(when), "%s %02lu:%02lu", date,
-                     (unsigned long)(ci.secOfDay / 3600),
-                     (unsigned long)(ci.secOfDay / 60 % 60));
-        } else {
-            snprintf(when, sizeof(when), "#%lu", (unsigned long)ci.seq);
-        }
-        who[0] = '\0';
-        if (ci.talkers[0] != 0)
-            _ui_tetraSsiName(who, sizeof(who), ci.talkers[0], false);
-        point_t sub = { layout.horizontal_pad, (uint16_t)(pos.y + 9) };
-        gfx_print(sub, FONT_SIZE_6PT, TEXT_ALIGN_LEFT, small, "%s  %s", when,
-                  who);
-        pos.y += rowH;
-    }
-}
 #endif
 
 /**
@@ -1243,32 +1139,243 @@ void _ui_drawTetraMessage(ui_state_t *ui_state)
 /**
  * Recent calls, newest first.
  */
-void _ui_drawTetraRecent(ui_state_t *ui_state)
+/* One list of the calls heard and saved, rebuilt when drawn */
+#ifdef CONFIG_UI_CALLS_SECTION
+static struct uiCall callList[UI_CALLS_MAX]
+    __attribute__((section(CONFIG_UI_CALLS_SECTION)));
+#else
+static struct uiCall callList[UI_CALLS_MAX];
+#endif
+
+uint16_t _ui_callList(struct uiCall *out, uint16_t max)
 {
     struct tetraStatus ts;
+    uint16_t n = 0;
+
     tetra_getStatus(&ts);
+    for (uint8_t i = 0; i < ts.recent.count && n < max; i++) {
+        const struct tetraCallEntry *e = &ts.recent.entry[i];
+        struct uiCall *c = &out[n++];
+        memset(c, 0, sizeof(*c));
+        c->dst = e->dst;
+        c->src = e->src;
+        c->group = e->group;
+        c->encrypted = e->encrypted;
+        c->voice = e->voice;
+        c->recent = (int8_t)i;
+        c->tick = e->time;
+        c->first = e->first;
+        c->heard = e->heard;
+    }
+
+#ifdef CONFIG_TETRA_CALLREC
+    uint16_t recent = n;
+    uint16_t count = callStore_count();
+    for (uint16_t k = 0; k < count && n < max; k++) {
+        struct callStoreInfo ci;
+        if (!callStore_info(k, &ci))
+            break;
+
+        // Heard since power on: the same call as a recent one of that
+        // talkgroup then, if there is one
+        long long tick = 0;
+        bool heard = tetraCallRec_heardAt(ci.seq, &tick);
+        struct uiCall *c = NULL;
+        for (uint16_t r = 0; heard && r < recent && c == NULL; r++) {
+            struct uiCall *m = &out[r];
+            if (!m->saved && m->dst == ci.dst && tick >= m->first - 5000
+                && tick <= m->tick + 5000)
+                c = m;
+        }
+        if (c == NULL) {
+            c = &out[n++];
+            memset(c, 0, sizeof(*c));
+            c->dst = ci.dst;
+            c->group = (ci.flags & CALLSTORE_GROUP) != 0;
+            c->voice = true;
+            c->recent = -1;
+            c->tick = heard ? tick : 0;
+        }
+        if (c->src == 0)
+            c->src = ci.talkers[0];
+        c->saved = true;
+        c->seq = ci.seq;
+        c->frames = ci.frames;
+        c->year = ci.year;
+        c->day = ci.dayOfYear;
+        c->sec = ci.secOfDay;
+    }
+#endif
+
+    // Newest first; the saved calls of before power on keep their order
+    for (uint16_t i = 1; i < n; i++) {
+        struct uiCall t = out[i];
+        uint16_t j = i;
+        while (j > 0 && out[j - 1].tick < t.tick) {
+            out[j] = out[j - 1];
+            j--;
+        }
+        out[j] = t;
+    }
+    return n;
+}
+
+bool _ui_callAt(uint16_t n, struct uiCall *out)
+{
+    uint16_t count = _ui_callList(callList, UI_CALLS_MAX);
+    if (n >= count)
+        return false;
+    *out = callList[n];
+    return true;
+}
+
+uint16_t _ui_callCount(void)
+{
+    return _ui_callList(callList, UI_CALLS_MAX);
+}
+
+/**
+ * When a call was heard: "2m ago" since power on, else the network's date
+ * and time it was saved, "Nov 19 14:02".
+ */
+static void _ui_callWhen(char *buf, size_t len, const struct uiCall *c,
+                         long long now)
+{
+    if (c->tick != 0) {
+        char age[16];
+        _ui_tetraAge(age, sizeof(age), now - c->tick);
+        snprintf(buf, len, "%s ago", age);
+        return;
+    }
+#ifdef CONFIG_TETRA_CALLREC
+    // Saved today: how long ago, from the network's clock
+    struct callStoreInfo ci;
+    memset(&ci, 0, sizeof(ci));
+    ci.seq = c->seq;
+    ci.year = c->year;
+    ci.dayOfYear = c->day;
+    ci.secOfDay = c->sec;
+    if (c->saved && _ui_tetraSavedAge(buf, len, &ci))
+        return;
+    if (c->year != 0) {
+        char date[10];
+        _ui_tetraDate(date, sizeof(date), c->year, c->day);
+        snprintf(buf, len, "%s %02lu:%02lu", date,
+                 (unsigned long)(c->sec / 3600),
+                 (unsigned long)(c->sec / 60 % 60));
+        return;
+    }
+#endif
+    snprintf(buf, len, "earlier");
+}
+
+/**
+ * The calls, laid out as the saved calls: on each the name and, for a
+ * recorded one, its length; below it when and who talked. Short 0 in T
+ * mode, or Menu > Saved calls.
+ */
+void _ui_drawTetraRecent(ui_state_t *ui_state)
+{
+    static const color_t green = { 60, 255, 120, 255 };
+    static const color_t alarm = { 240, 60, 50, 255 };
+    const uint16_t rowH = layout.menu_h + 9;
+    uint16_t count = _ui_callList(callList, UI_CALLS_MAX);
+    uint32_t playSeq = 0;
+    uint16_t played = 0, length = 0;
+    bool playing = false;
+#ifdef CONFIG_TETRA_CALLREC
+    playing = tetraCallRec_playing(&playSeq, &played, &length);
+#endif
 
     gfx_clearScreen();
-    gfx_print(layout.top_pos, layout.top_font, TEXT_ALIGN_CENTER, color_white,
-              "Recent calls");
-    if (ts.recent.count == 0) {
+    if (playing)
+        gfx_print(layout.top_pos, layout.top_font, TEXT_ALIGN_CENTER, green,
+                  "Playing %u:%02u/%u:%02u", played / 60, played % 60,
+                  length / 60, length % 60);
+    else
+        gfx_print(layout.top_pos, layout.top_font, TEXT_ALIGN_CENTER,
+                  color_white, "Calls");
+
+    if (count == 0) {
         gfx_print(layout.line2_pos, layout.line2_font, TEXT_ALIGN_CENTER,
                   color_white, "None yet");
+#ifdef CONFIG_TETRA_CALLREC
+        if (!last_state.settings.tetraSaveCalls) {
+            gfx_print(layout.line3_pos, FONT_SIZE_6PT, TEXT_ALIGN_CENTER,
+                      tetraMuted, "to keep calls, turn on");
+            gfx_print(layout.line4_pos, FONT_SIZE_6PT, TEXT_ALIGN_CENTER,
+                      tetraMuted, "Settings > TETRA > Save calls");
+        }
+#endif
         return;
     }
 
-    // Rows that fit on the screen, scrolled to keep the selection on it
+    uint16_t rows = (CONFIG_SCREEN_HEIGHT - layout.line1_pos.y + layout.menu_h)
+                  / rowH;
+    if (rows == 0)
+        rows = 1;
+    if (ui_state->menu_selected >= count)
+        ui_state->menu_selected = count - 1;
+    uint16_t sel = ui_state->menu_selected;
+    uint16_t first = _ui_listFirst(sel, rows, count);
     point_t pos = layout.line1_pos;
-    uint8_t rows = (CONFIG_SCREEN_HEIGHT - 1 - pos.y) / layout.menu_h + 1;
-    uint8_t first = (uint8_t)_ui_listFirst(ui_state->menu_selected, rows,
-                                           ts.recent.count);
-
     long long now = getTick();
-    for (uint8_t i = first; i < ts.recent.count && pos.y < CONFIG_SCREEN_HEIGHT;
-         i++) {
-        _ui_drawTetraRecentRow(&ts.recent.entry[i], pos,
-                               i == ui_state->menu_selected, now);
-        pos.y += layout.menu_h;
+
+    for (uint16_t n = first; n < count && n < first + rows; n++) {
+        const struct uiCall *c = &callList[n];
+        bool selected = n == sel;
+        bool on = playing && c->saved && c->seq == playSeq;
+        bool isAlarm = tetraIds_isAlarm(c->dst) || tetraIds_isAlarm(c->src);
+        color_t ink = selected ? color_black :
+                      on       ? green :
+                      isAlarm  ? alarm :
+                                 color_white;
+        color_t small = selected ? color_black : tetraMuted;
+        char name[24], when[24], who[24], len[12], fitted[32];
+
+        if (selected) {
+            point_t bar = { 0, (uint16_t)(pos.y - layout.menu_h + 3) };
+            gfx_drawRect(bar, CONFIG_SCREEN_WIDTH, rowH, color_white, true);
+        }
+
+        // A recorded call: its length on the right, green while it plays
+        uint16_t room = CONFIG_SCREEN_WIDTH - 2 * layout.horizontal_pad;
+        if (c->saved) {
+            uint32_t sec = c->frames * 30 / 1000;
+            snprintf(len, sizeof(len), "%lu:%02lu", (unsigned long)(sec / 60),
+                     (unsigned long)(sec % 60));
+            point_t right = { layout.horizontal_pad, pos.y };
+            gfx_print(right, layout.menu_font, TEXT_ALIGN_RIGHT,
+                      selected ? color_black : (on ? green : tetraVoice),
+                      "%s", len);
+            room -= 6 + _ui_tetraTextWidth(layout.menu_font, len);
+        }
+
+        point_t left = { layout.horizontal_pad, pos.y };
+        if (c->encrypted) {
+            gfx_drawSymbol(left, layout.line1_symbol_size, TEXT_ALIGN_LEFT,
+                           selected ? color_black : tetraWarn, SYMBOL_LOCK);
+            uint16_t lock = gfx_getFontHeight(layout.menu_font) + 2;
+            left.x += lock;
+            room -= lock;
+        }
+        uint32_t ssi = (c->dst != 0) ? c->dst : c->src;
+        _ui_tetraSsiName(name, sizeof(name), ssi, c->dst != 0 && c->group);
+        _ui_tetraFit(fitted, sizeof(fitted), layout.menu_font, room, "", name,
+                     "");
+        gfx_print(left, layout.menu_font, TEXT_ALIGN_LEFT, ink, "%s", fitted);
+
+        // When, and who talked
+        _ui_callWhen(when, sizeof(when), c, now);
+        who[0] = '\0';
+        if (c->src != 0 && c->dst != 0)
+            _ui_tetraSsiName(who, sizeof(who), c->src, false);
+        else if (c->encrypted)
+            snprintf(who, sizeof(who), "encrypted");
+        point_t sub = { layout.horizontal_pad, (uint16_t)(pos.y + 9) };
+        gfx_print(sub, FONT_SIZE_6PT, TEXT_ALIGN_LEFT, small, "%s  %s", when,
+                  who);
+        pos.y += rowH;
     }
 }
 
@@ -1296,20 +1403,6 @@ uint32_t _ui_tetraHoldCandidate(void)
 }
 
 /**
- * @return the identity of a recent call, as for _ui_tetraHoldCandidate().
- */
-uint32_t _ui_tetraRecentSsi(uint8_t index)
-{
-    struct tetraStatus ts;
-    tetra_getStatus(&ts);
-
-    if (index >= ts.recent.count)
-        return 0;
-    const struct tetraCallEntry *e = &ts.recent.entry[index];
-    return e->dst != 0 ? e->dst : e->src;
-}
-
-/**
  * @return true while a TETRA call is shown: the screen stays on.
  */
 bool _ui_tetraCallActive(void)
@@ -1323,28 +1416,43 @@ bool _ui_tetraCallActive(void)
 }
 
 /**
- * One recent call in detail: who was called, who talked last, how often
- * and when it was heard.
+ * One call in detail: who was called, who talked, how often and when it was
+ * heard, and whether it is saved; a saved one plays from here.
  */
 void _ui_drawTetraRecentDetail(ui_state_t *ui_state)
 {
-    struct tetraStatus ts;
+    static const color_t green = { 60, 255, 120, 255 };
+    struct uiCall c;
     char name[24], text[40], age[24];
     long long now = getTick();
 
-    tetra_getStatus(&ts);
     gfx_clearScreen();
-    if (ui_state->menu_selected >= ts.recent.count) {
+    if (!_ui_callAt(ui_state->menu_selected, &c)) {
         gfx_print(layout.line2_pos, layout.line2_font, TEXT_ALIGN_CENTER,
                   color_white, "Gone");
         return;
     }
-    const struct tetraCallEntry *e = &ts.recent.entry[ui_state->menu_selected];
 
-    // Top bar: what the call was
-    gfx_print(layout.top_pos, layout.top_font, TEXT_ALIGN_CENTER, tetraMuted,
-              "%s", e->dst == 0 ? "Call" : e->group ? "Group call"
-                                                     : "Radio call");
+    // Top bar: playing, a delete waiting, or what the call was
+    uint32_t playSeq = 0;
+    uint16_t played = 0, length = 0;
+    bool playing = false;
+#ifdef CONFIG_TETRA_CALLREC
+    playing = tetraCallRec_playing(&playSeq, &played, &length)
+           && c.saved && playSeq == c.seq;
+    if (!playing && ui_state->saved_delete_armed)
+        gfx_print(layout.top_pos, layout.top_font, TEXT_ALIGN_CENTER,
+                  tetraWarn, "Hold green: delete");
+    else
+#endif
+    if (playing)
+        gfx_print(layout.top_pos, layout.top_font, TEXT_ALIGN_CENTER, green,
+                  "Playing %u:%02u/%u:%02u", played / 60, played % 60,
+                  length / 60, length % 60);
+    else
+        gfx_print(layout.top_pos, layout.top_font, TEXT_ALIGN_CENTER,
+                  tetraMuted, "%s", c.dst == 0 ? "Call" : c.group ? "Group call"
+                                                                  : "Radio call");
 
     // Called talkgroup or radio, large
     point_t l1 = layout.line1_pos;
@@ -1356,21 +1464,21 @@ void _ui_drawTetraRecentDetail(ui_state_t *ui_state)
               - gfx_getFontHeight(layout.line1_font)) / 2;
     gfx_drawSymbol(sym, layout.line1_symbol_size, TEXT_ALIGN_LEFT, tetraGroup,
                    SYMBOL_CALL_RECEIVED);
-    if (e->dst != 0)
-        _ui_tetraSsiName(text, sizeof(text), e->dst, e->group);
+    if (c.dst != 0)
+        _ui_tetraSsiName(text, sizeof(text), c.dst, c.group);
     else
         snprintf(text, sizeof(text), "-");
     _ui_tetraBigLine(l1, FONT_SIZE_12PT, "", tetraGroup, text, tetraGroup);
 
-    // Last talker
+    // Who talked
     point_t l2 = layout.line2_pos;
 #if CONFIG_SCREEN_HEIGHT > 127
     l2.y += 1;
 #endif
     gfx_drawSymbol(l2, layout.line2_symbol_size, TEXT_ALIGN_LEFT, color_white,
                    SYMBOL_CALL_MADE);
-    if (e->src != 0) {
-        _ui_tetraSsiName(name, sizeof(name), e->src, false);
+    if (c.src != 0) {
+        _ui_tetraSsiName(name, sizeof(name), c.src, false);
         gfx_print(l2, layout.line2_font, TEXT_ALIGN_CENTER, color_white,
                   "%s", name);
     } else {
@@ -1378,23 +1486,36 @@ void _ui_drawTetraRecentDetail(ui_state_t *ui_state)
                   "unknown");
     }
 
-    // How often, and when
-    _ui_tetraAge(age, sizeof(age), now - e->time);
-    if (e->heard != 0)
+    // How often and when; then saved, or when first heard
+    _ui_callWhen(age, sizeof(age), &c, now);
+    if (c.heard != 0)
         gfx_print(layout.line3_pos, layout.line3_font, TEXT_ALIGN_CENTER,
-                  tetraVoice, "Heard %ux, %s ago", e->heard, age);
+                  tetraVoice, "Heard %ux, %s", c.heard, age);
+    else if (c.recent >= 0)
+        gfx_print(layout.line3_pos, layout.line3_font, TEXT_ALIGN_CENTER,
+                  c.encrypted ? tetraWarn : tetraMuted, "%s, %s",
+                  c.encrypted ? "Encrypted" : "No voice", age);
     else
         gfx_print(layout.line3_pos, layout.line3_font, TEXT_ALIGN_CENTER,
-                  e->encrypted ? tetraWarn : tetraMuted, "%s, %s ago",
-                  e->encrypted ? "Encrypted" : "No voice", age);
-    _ui_tetraAge(age, sizeof(age), now - e->first);
-    gfx_print(layout.line4_pos, layout.line4_font, TEXT_ALIGN_CENTER,
-              tetraMuted, "First %s ago", age);
+                  tetraMuted, "%s", age);
+
+    if (c.saved) {
+        uint32_t sec = c.frames * 30 / 1000;
+        gfx_print(layout.line4_pos, layout.line4_font, TEXT_ALIGN_CENTER,
+                  green, "Saved, %lu:%02lu", (unsigned long)(sec / 60),
+                  (unsigned long)(sec % 60));
+    } else if (c.first != 0) {
+        _ui_tetraAge(age, sizeof(age), now - c.first);
+        gfx_print(layout.line4_pos, layout.line4_font, TEXT_ALIGN_CENTER,
+                  tetraMuted, "First %s ago", age);
+    }
 
     // What the keys do here
     point_t hint = { 0, CONFIG_SCREEN_HEIGHT - 3 };
-    gfx_print(hint, FONT_SIZE_6PT, TEXT_ALIGN_CENTER, tetraText,
-              "Enter: hold   ESC: back");
+    gfx_print(hint, FONT_SIZE_6PT, TEXT_ALIGN_CENTER, tetraText, "%s",
+              c.saved ? (playing ? "green: stop   #: hold" :
+                                   "green: play   #: hold")
+                      : "green: hold   red: back");
 }
 
 /* Lines of the field test screen, in a small font */

@@ -68,7 +68,6 @@ enum uiScreen
     SPECTRUM,
     TONE_PICK,
     BCAST_FM,
-    TETRA_SAVED,
     TETRA_MESSAGES,
     TETRA_MESSAGE,
     TETRA_ACTIVITY,
@@ -374,10 +373,13 @@ typedef struct ui_state_t
     bool selftest_keys_long;
 #endif
 #ifdef CONFIG_TETRA_CALLREC
-    // Saved calls: the one selected, 0 the newest; a delete waiting for a
-    // second long press
-    uint16_t saved_sel;
+    // A saved call's delete waiting for a second long press
     bool saved_delete_armed;
+#endif
+#ifdef CONFIG_TETRA
+    // The calls list was opened from the menu (Menu > Saved calls), not
+    // with 0 on the main screen: red goes back there
+    bool calls_from_menu;
 #endif
 #ifdef CONFIG_SCAN
     // FM scan: running, its direction (+1 or -1), listening or stopped on a
@@ -437,6 +439,50 @@ enum {
 
 /** Draw the self test (ui_menu.c). */
 void _ui_drawSelfTest(ui_state_t *ui_state);
+#endif
+
+#ifdef CONFIG_TETRA
+/* Calls heard and saved, as one list (_ui_callList()) */
+#define UI_CALLS_MAX 48
+
+struct uiCall {
+    uint32_t dst;      /**< Called talkgroup or radio, 0 if unknown */
+    uint32_t src;      /**< Who talked, 0 if unknown */
+    bool group;        /**< Group call */
+    bool encrypted;    /**< Encryption was signalled */
+    bool voice;        /**< Clear speech was heard */
+    int8_t recent;     /**< Index in the recent calls, -1 if not there */
+    long long tick;    /**< Last heard since power on, 0 if before */
+    long long first;   /**< First heard since power on, 0 if not known */
+    uint16_t heard;    /**< Transmissions heard, 0 if not known */
+    bool saved;        /**< A recording is kept */
+    uint32_t seq;      /**< Its number in the store */
+    uint32_t frames;   /**< Its speech frames, 30 ms each */
+    uint16_t year;     /**< Its start, network time; 0 if not known */
+    uint16_t day;      /**< Day of the year, 0 for 1 January */
+    uint32_t sec;      /**< Seconds since midnight */
+};
+
+/**
+ * The calls heard since power on and the calls saved on the radio, as one
+ * list, newest first: a saved call heard since power on is the same row as
+ * its call. Older saved calls follow, newest first.
+ *
+ * @param out: the list.
+ * @param max: room in it.
+ * @return the number of calls.
+ */
+uint16_t _ui_callList(struct uiCall *out, uint16_t max);
+
+/**
+ * One call of _ui_callList().
+ *
+ * @return false if there are not that many.
+ */
+bool _ui_callAt(uint16_t n, struct uiCall *out);
+
+/** @return the number of calls in _ui_callList(). */
+uint16_t _ui_callCount(void);
 #endif
 
 /**
