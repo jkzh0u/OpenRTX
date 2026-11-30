@@ -11,18 +11,37 @@ clock time; the radio's own time (seconds since power on) follows it. Press
 side key + 0 on the radio to send the log it kept, between lines marked
 "--- stored log". Stop with Ctrl+C.
 
+The DSP firmware writes its own debug lines to the same port ("[DBG]
+undefined: write blocked ...", audio track starts and stops): they are left
+out, colour codes removed, unless --all is given. Its error lines (<err>,
+crashes) are always kept. A line of ours that the DSP wrote into the middle
+of can still come out garbled.
+
     pip install pyserial
     python3 scripts/c62_log.py -p /dev/ttyUSB0 -o ride.log
 """
 
 import argparse
 import datetime
+import re
 import sys
 
 try:
     import serial
 except ImportError:
     sys.exit("pyserial is missing: pip install pyserial")
+
+
+ANSI = re.compile(r"\x1b\[[0-9;]*m")
+# A DSP debug line: its own uptime stamp, then a level that is not an error
+DSP_DEBUG = re.compile(r"^\[\d\d:\d\d:\d\d\.\d{3}\]\s*\[(DBG|INF|WRN)\]")
+
+
+def wanted(text):
+    """Leave out the DSP's debug lines, and lines left empty by them."""
+    if not text.strip():
+        return False
+    return not DSP_DEBUG.match(text)
 
 
 def main():
@@ -33,6 +52,8 @@ def main():
                     help="baud rate (default 115200)")
     ap.add_argument("-o", "--output",
                     help="file to append to (default c62_YYYYMMDD_HHMMSS.log)")
+    ap.add_argument("--all", action="store_true",
+                    help="keep the DSP's debug lines and colour codes")
     args = ap.parse_args()
 
     out = args.output or datetime.datetime.now().strftime(
@@ -49,6 +70,10 @@ def main():
                 *lines, partial = partial.split(b"\n")
                 for raw in lines:
                     text = raw.rstrip(b"\r").decode("ascii", "replace")
+                    if not args.all:
+                        text = ANSI.sub("", text)
+                        if not wanted(text):
+                            continue
                     stamp = datetime.datetime.now().strftime("%H:%M:%S")
                     line = f"{stamp}  {text}"
                     print(line, flush=True)
