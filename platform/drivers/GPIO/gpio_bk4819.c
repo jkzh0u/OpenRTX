@@ -7,6 +7,14 @@
 #include "drivers/baseband/BK4819.h"
 #include <assert.h>
 #include <errno.h>
+#include <pthread.h>
+
+/*
+ * REG_33 holds the outputs of all the GPIOs: changing one is a read, then a
+ * write. Pins are changed from several threads (the rtx thread switches the
+ * LNAs and PA, the TETRA speech thread the green LED): one at a time.
+ */
+static pthread_mutex_t reg33Mutex = PTHREAD_MUTEX_INITIALIZER;
 
 static int gpio_bk4819_mode(const struct gpioDev *dev, const uint8_t pin,
                             const uint16_t mode)
@@ -42,11 +50,13 @@ static int gpio_bk4819_mode(const struct gpioDev *dev, const uint8_t pin,
             return -ENOTSUP;
     }
 
+    pthread_mutex_lock(&reg33Mutex);
     uint16_t value = BK4819_readReg(bk4819, BK4819_REG_33);
     value |= set_mask;
     value &= ~clear_mask;
 
     BK4819_writeReg(bk4819, BK4819_REG_33, value);
+    pthread_mutex_unlock(&reg33Mutex);
     return 0;
 }
 
@@ -55,6 +65,7 @@ static void gpio_bk4819_set(const struct gpioDev *dev, const uint8_t pin)
     assert(pin <= 6);
     const struct BK4819Priv *cfg = dev->priv;
     const struct BK4819 *bk4819 = cfg->bk4819;
+    pthread_mutex_lock(&reg33Mutex);
     uint16_t value = BK4819_readReg(bk4819, BK4819_REG_33);
 
     if (cfg->gpio_active_low_mask & (1U << pin))
@@ -62,6 +73,7 @@ static void gpio_bk4819_set(const struct gpioDev *dev, const uint8_t pin)
     else
         value |= 0x0040U >> pin;
     BK4819_writeReg(bk4819, BK4819_REG_33, value);
+    pthread_mutex_unlock(&reg33Mutex);
 }
 
 static void gpio_bk4819_clear(const struct gpioDev *dev, const uint8_t pin)
@@ -69,6 +81,7 @@ static void gpio_bk4819_clear(const struct gpioDev *dev, const uint8_t pin)
     assert(pin <= 6);
     const struct BK4819Priv *cfg = dev->priv;
     const struct BK4819 *bk4819 = cfg->bk4819;
+    pthread_mutex_lock(&reg33Mutex);
     uint16_t value = BK4819_readReg(bk4819, BK4819_REG_33);
 
     if (cfg->gpio_active_low_mask & (1U << pin))
@@ -76,6 +89,7 @@ static void gpio_bk4819_clear(const struct gpioDev *dev, const uint8_t pin)
     else
         value &= ~(0x0040U >> pin);
     BK4819_writeReg(bk4819, BK4819_REG_33, value);
+    pthread_mutex_unlock(&reg33Mutex);
 }
 
 static bool gpio_bk4819_read(const struct gpioDev *dev, const uint8_t pin)
