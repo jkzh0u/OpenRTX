@@ -6,6 +6,7 @@
 
 #include <zephyr/drivers/display.h>
 #include <zephyr/drivers/pwm.h>
+#include <zephyr/drivers/gpio.h>
 #include <interfaces/display.h>
 #include <zephyr/kernel.h>
 #include <zephyr/device.h>
@@ -123,4 +124,7 @@ void display_setBacklightLevel(uint8_t level)
     if (ret < 0) {
         LOG_ERR("Failed to set display PWM: %d", ret);
     }
+
+    // The keypad is lit with the screen, and dark when it sleeps
+    gpio_pin_set_dt(&led_keyboard, level > 0 ? 1 : 0);
 }
