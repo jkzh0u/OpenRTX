@@ -21,9 +21,10 @@ OpenRTX for the Retevis C62, with a TETRA receiver. This build:
   full one for the Toronto Transit Commission network are included;
 - **saves its settings** and the channel in use a few seconds after a
   change;
-- has a **recent calls** list with details, a **last heard** line, **talk
-  time**, a talkgroup **hold**, **alarm** alerts, a decoding quality meter
-  and colour in T mode, and plays one call at a time;
+- has a **calls list** of the calls heard and **saved** on the radio, with
+  details and playback, a **last heard** line, **talk time**, a talkgroup
+  **hold**, **priorities**, **alarm** alerts, an **instant replay**, a
+  decoding quality meter and colour in T mode, and plays one call at a time;
 - can stream the raw receiver audio over the programming cable (section 3);
 - builds with Docker (section 1), and its screens can be previewed on a
   computer (section 7).
@@ -89,6 +90,8 @@ On the main screen, in any mode:
 | **P1** | Torch (the white LED on top) on / off, on any screen, even with the display asleep |
 | **P2** | Instant replay of the last transmission received, FM or T; again while it plays, the one before; held, stop (section 10) |
 | Side key + number | Shortcut, see below |
+
+The keypad is lit while the screen is, and goes dark with it.
 
 In memory mode a short press of a number types a channel number, shown
 large in amber, and acts when you let go, so that holding the key does only
@@ -593,7 +596,7 @@ the date and time (the network's time, which TTC sends; for calls today, how
 long ago, like `5 min ago`) and who talked first. **Enter** on one, then
 **green** plays it; hold **green** twice to delete it.
 
-A call received meanwhile does not stop the playback: it is decoded, logged and shown as usual, without its sound; the sound comes back once the playback ends. The same goes for the instant replay (**P2**).
+A call received meanwhile does not stop the playback: it is decoded, logged and shown as usual, without its sound; the sound comes back once the playback ends. The same goes for the instant replay (**P2**). An alarm call is the exception: it stops the playback and is heard at once.
 
 The speech is kept as it arrives, still coded, about 38 kB a minute, and
 decoded again when played, so it sounds as it did live. A call is held in
@@ -729,7 +732,11 @@ them. The C62 notices power off too late for a reliable flash write, so
 it does not wait for it: turning off within 5 s of a change loses that
 change. The channel comes back in VFO mode: a memory channel you were on
 returns as its frequency and mode, so T mode on a TETRA cell starts
-receiving again by itself. The talkgroup filter comes back too, unless
+receiving again by itself. In T mode it is the cell the radio was last
+locked to that comes back, not the channel picked before cell tracking
+moved: switched off on a ride, it starts on the last station's cell. A
+frequency kept that is a channel of another mode (T mode on GMRS 1) is
+replaced by the first channel of the mode. The talkgroup filter comes back too, unless
 Keep filter is off (TETRA settings); a held talkgroup does not.
 
 The first start uses the defaults: VFO mode on 430.000 MHz, M17. Settings
