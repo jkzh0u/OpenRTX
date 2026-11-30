@@ -673,17 +673,20 @@ static void _ui_drawTetraLine1(ui_state_t *ui_state)
 
     ui_state->m17_meta_text_scroll_position = 0;
 
-    // The last call heard, unless switched to the signal figures
+    // The last call heard (Settings > TETRA > Last call), unless switched
+    // to the signal figures
+    if (!tetraShowSignal && last_state.settings.tetraLastCallOff)
+        return;
     if (!tetraShowSignal && ts.recent.count > 0) {
         const struct tetraCallEntry *e = &ts.recent.entry[0];
-        char name[24], age[24];
+        char name[24], age[16];
         if (e->dst != 0)
             _ui_tetraSsiName(name, sizeof(name), e->dst, e->group);
         else
             _ui_tetraSsiName(name, sizeof(name), e->src, false);
-        char suffix[28], text[40];
+        char suffix[24], text[48];
         _ui_tetraAge(age, sizeof(age), now - e->time);
-        snprintf(suffix, sizeof(suffix), " %s", age);
+        snprintf(suffix, sizeof(suffix), " %s ago", age);
         _ui_tetraFit(text, sizeof(text), layout.line1_font,
                      CONFIG_SCREEN_WIDTH - 2 * layout.horizontal_pad, "", name,
                      suffix);
@@ -870,7 +873,7 @@ void _ui_drawTetraSaved(ui_state_t *ui_state)
     if (rows == 0)
         rows = 1;
     uint16_t sel = ui_state->saved_sel;
-    uint16_t first = (sel >= rows) ? (uint16_t)(sel - rows + 1) : 0;
+    uint16_t first = _ui_listFirst(sel, rows, count);
     point_t pos = layout.line1_pos;
 
     for (uint16_t n = first; n < count && n < first + rows; n++) {
@@ -986,7 +989,7 @@ void _ui_drawTetraActivity(ui_state_t *ui_state)
     if (ui_state->activity_sel >= count)
         ui_state->activity_sel = count - 1;
     uint8_t sel = ui_state->activity_sel;
-    uint8_t first = (sel >= rows) ? (uint8_t)(sel - rows + 1) : 0;
+    uint8_t first = (uint8_t)_ui_listFirst(sel, rows, count);
     point_t pos = layout.line1_pos;
 
     for (uint8_t n = first; n < count && n < first + rows; n++) {
@@ -1134,7 +1137,7 @@ void _ui_drawTetraMessages(ui_state_t *ui_state)
     if (rows == 0)
         rows = 1;
     uint8_t sel = ui_state->msg_sel;
-    uint8_t first = (sel >= rows) ? (uint8_t)(sel - rows + 1) : 0;
+    uint8_t first = (uint8_t)_ui_listFirst(sel, rows, count);
     point_t pos = layout.line1_pos;
 
     for (uint8_t n = first; n < count && n < first + rows; n++) {
@@ -1257,9 +1260,8 @@ void _ui_drawTetraRecent(ui_state_t *ui_state)
     // Rows that fit on the screen, scrolled to keep the selection on it
     point_t pos = layout.line1_pos;
     uint8_t rows = (CONFIG_SCREEN_HEIGHT - 1 - pos.y) / layout.menu_h + 1;
-    uint8_t first = 0;
-    if (ui_state->menu_selected >= rows)
-        first = ui_state->menu_selected - rows + 1;
+    uint8_t first = (uint8_t)_ui_listFirst(ui_state->menu_selected, rows,
+                                           ts.recent.count);
 
     long long now = getTick();
     for (uint8_t i = first; i < ts.recent.count && pos.y < CONFIG_SCREEN_HEIGHT;
@@ -1655,13 +1657,19 @@ static void _ui_drawTetraMeter(point_t pos, uint16_t width, uint16_t height,
 
     // A thin volume bar, then the two readings, evenly spaced
     const uint16_t gap = 3;
+    uint16_t label = gfx_getTextWidth(FONT_SIZE_5PT, "VOL") + 4;
+#ifdef CONFIG_VOLUME_NOT_READ
+    // The knob sets the volume in hardware: nothing to show
+    (void)volume;
+    uint16_t bar = (height - gap) / 2;
+#else
     uint16_t vol = height / 8;
     uint16_t bar = (height - vol - 2 * gap) / 2;
-    uint16_t label = gfx_getTextWidth(FONT_SIZE_5PT, "VOL") + 4;
 
     _ui_drawTetraBar(pos, width, vol, label, "VOL", volume, 255,
                      tetraMuted);
     pos.y += vol + gap;
+#endif
     _ui_drawTetraBar(pos, width, bar, label, "SIG", slevel, 11,
                      _ui_tetraTraffic(slevel, 7, 4));
     pos.y += bar + gap;
@@ -2075,10 +2083,13 @@ void _ui_drawMainBottom()
 
 #ifdef CONFIG_UI_FM_SCREEN
 extern void _ui_drawFmMain(ui_state_t *ui_state, bool memory);
+#ifdef CONFIG_M17
+extern void _ui_drawM17Main(ui_state_t *ui_state, bool memory);
+#endif
 #endif
 
 /**
- * Main screens drawn by ui_modes.c: FM.
+ * Main screens drawn by ui_modes.c: FM, and M17 with it.
  *
  * @return true if drawn.
  */
@@ -2089,6 +2100,11 @@ static bool _ui_drawModeMain(ui_state_t *ui_state, bool memory)
         #ifdef CONFIG_UI_FM_SCREEN
         case OPMODE_FM:
             _ui_drawFmMain(ui_state, memory);
+            return true;
+        #endif
+        #if defined(CONFIG_UI_FM_SCREEN) && defined(CONFIG_M17)
+        case OPMODE_M17:
+            _ui_drawM17Main(ui_state, memory);
             return true;
         #endif
         default:
@@ -2124,8 +2140,57 @@ void _ui_drawMainVFO(ui_state_t* ui_state)
     _ui_drawMainBottom();
 }
 
+#ifdef CONFIG_UI_FM_SCREEN
+/**
+ * The frequency being typed, in place of the big line of the VFO screen:
+ * the digits typed so far, a dash under each one still to type.
+ */
+static void _ui_drawFreqEntry(const ui_state_t *ui_state)
+{
+    const fontSize_t font = FONT_SIZE_16PT;
+    point_t pos = layout.line3_pos;
+#if CONFIG_SCREEN_HEIGHT > 127
+    pos.y -= 6; /* As the big line of the FM and T screens */
+#endif
+    uint16_t h = gfx_getFontHeight(font);
+    uint16_t wd = gfx_getTextWidth(font, "0");
+    uint16_t wp = gfx_getTextWidth(font, ".");
+
+    point_t box = { 0, (int16_t)(pos.y - h + 4) };
+    gfx_drawRect(box, CONFIG_SCREEN_WIDTH, h, color_black, true);
+
+    uint32_t place = 100;
+    for (uint8_t i = 1; i < FREQ_DIGITS; i++)
+        place *= 10;
+
+    int x = ((int)CONFIG_SCREEN_WIDTH - FREQ_DIGITS * wd - wp) / 2;
+    pos.x = (uint16_t)(x < 0 ? 0 : x);
+    for (uint8_t i = 1; i <= FREQ_DIGITS; i++) {
+        if (i == 4) {
+            gfx_print(pos, font, TEXT_ALIGN_LEFT, yellow_fab413, ".");
+            pos.x += wp;
+        }
+        if (i <= ui_state->input_position) {
+            gfx_print(pos, font, TEXT_ALIGN_LEFT, yellow_fab413, "%u",
+                      (unsigned)(ui_state->new_rx_frequency / place % 10));
+        } else {
+            point_t dash = { (uint16_t)(pos.x + 2), (uint16_t)(pos.y + 1) };
+            gfx_drawRect(dash, wd - 4, 3, yellow_fab413, true);
+        }
+        pos.x += wd;
+        place /= 10;
+    }
+}
+#endif
+
 void _ui_drawMainVFOInput(ui_state_t* ui_state)
 {
+#ifdef CONFIG_UI_FM_SCREEN
+    // The VFO screen as it is, the frequency being typed over it
+    _ui_drawMainVFO(ui_state);
+    _ui_drawFreqEntry(ui_state);
+    return;
+#endif
     gfx_clearScreen();
     _ui_drawMainTop(ui_state);
     _ui_drawVFOMiddleInput(ui_state);

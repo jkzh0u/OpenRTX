@@ -69,6 +69,7 @@ state_t last_state;
 
 void _ui_drawMainVFO(ui_state_t *ui_state);
 void _ui_drawMainMEM(ui_state_t *ui_state);
+void _ui_drawMainVFOInput(ui_state_t *ui_state);
 void _ui_drawTetraRecent(ui_state_t *ui_state);
 void _ui_drawTetraRecentDetail(ui_state_t *ui_state);
 void _ui_drawTetraFieldTest(ui_state_t *ui_state);
@@ -456,10 +457,19 @@ uint8_t platform_getMicLevel()
     return 0;
 }
 
+/* An M17 call shown on the next scenes */
+static bool m17Call;
+
 rtxStatus_t rtx_getCurrentStatus()
 {
     rtxStatus_t s;
     memset(&s, 0, sizeof(s));
+    if (m17Call) {
+        s.lsfOk = true;
+        strcpy(s.M17_src, "VA3XYZ");
+        strcpy(s.M17_dst, "ALL");
+        strcpy(s.M17_refl, "M17-CAN C");
+    }
     s.opMode = last_state.channel.mode;
     s.opStatus = pttStatus ? TX : (fmRxOpen ? RX : OFF);
     s.rxFrequency = last_state.channel.rx_frequency;
@@ -606,8 +616,13 @@ enum screen {
     SCREEN_SAVED,
     SCREEN_MESSAGES,
     SCREEN_MESSAGE,
+    SCREEN_VFO_INPUT,
     SCREEN_NONE
 };
+
+/* Shown on the next VFO input scenes: digits typed, and their frequency */
+static uint8_t inputDigits;
+static uint32_t inputHz;
 
 /* Shown on the next broadcast FM scenes */
 static const char *bcastDigits = "";
@@ -658,6 +673,10 @@ static void draw(const char *name, enum screen screen)
     } else if (screen == SCREEN_SAVED) {
         ui.saved_sel = 1;
         _ui_drawTetraSaved(&ui);
+    } else if (screen == SCREEN_VFO_INPUT) {
+        ui.input_position = inputDigits;
+        ui.new_rx_frequency = inputHz;
+        _ui_drawMainVFOInput(&ui);
     } else if (screen == SCREEN_NONE) {
         /* Drawn by the caller */
     } else if (screen == SCREEN_BCAST) {
@@ -898,6 +917,26 @@ static void tetraScenes(unsigned mcc, unsigned mnc, uint32_t group,
 /**
  * FM: idle, receiving, with tones and a repeater shift, transmitting.
  */
+static void m17Scenes(void)
+{
+    channel_t saved = last_state.channel;
+
+    last_state.channel.mode = OPMODE_M17;
+    last_state.channel.rx_frequency = 433475000;
+    last_state.channel.tx_frequency = 433475000;
+    last_state.channel.power = 5000;
+    last_state.rssi = -127;
+    scene("m17-1-idle", false);
+    last_state.rssi = -80;
+    m17Call = true;
+    fmRxOpen = true;
+    scene("m17-2-call", false);
+    m17Call = false;
+    fmRxOpen = false;
+    last_state.rssi = -127;
+    last_state.channel = saved;
+}
+
 static void fmScenes(void)
 {
     channel_t saved = last_state.channel;
@@ -918,6 +957,15 @@ static void fmScenes(void)
     last_state.rssi = -127;
     scene("fm-1-idle", false);
     scene("fm-1b-idle-memory", true);
+    /* Typing a frequency: 4 6 2 6 of 462.6625 */
+    inputDigits = 4;
+    inputHz = 462600000;
+    draw("fm-1c-typing", SCREEN_VFO_INPUT);
+    last_state.channel.rx_frequency = 462662500;
+    last_state.channel.tx_frequency = 462662500;
+    scene("fm-1d-gmrs", false);
+    last_state.channel.rx_frequency = 146520000;
+    last_state.channel.tx_frequency = 146520000;
 
     last_state.rssi = -72;
     fmRxOpen = true;
@@ -1192,7 +1240,7 @@ static void menuScenes(void)
     state.step_index = last_state.step_index = 4; /* 12.5 kHz, as at start */
 
     menu("menu-01-top", _ui_drawMenuTop, 0);
-    menu("menu-02-top-field-test", _ui_drawMenuTop, 5);
+    menu("menu-02-top-field-test", _ui_drawMenuTop, M_FIELD_TEST);
     menu("menu-03-settings", _ui_drawMenuSettings, 0);
     menu("menu-04-display", _ui_drawSettingsDisplay, 0);
     menu("menu-05-radio", _ui_drawSettingsRadio, 0);
@@ -1208,6 +1256,12 @@ static void menuScenes(void)
     last_state.settings.nrRx = 5;
     last_state.settings.nrTx = 3;
     menu("menu-07b-fm-end", _ui_drawSettingsFM, settings_fm_num - 1);
+    /* Long names and values: the value goes smaller, they never overlap */
+    last_state.settings.rogerBeep = 8;
+    last_state.settings.talkPermit = 1;
+    menu("menu-07h-fm-roger", _ui_drawSettingsFM, 7);
+    last_state.settings.rogerBeep = 0;
+    last_state.settings.talkPermit = 0;
     last_state.settings.nrRx = 0;
     last_state.settings.nrTx = 0;
     last_state.channel.rxDcs = 1;
@@ -1350,6 +1404,7 @@ int main(int argc, char *argv[])
 
     tetraScenes(mcc, mnc, (uint32_t)group, (uint32_t)talker);
     fmScenes();
+    m17Scenes();
     menuScenes();
     if (tetraIds_filterCount() > 1)
         filterScenes();

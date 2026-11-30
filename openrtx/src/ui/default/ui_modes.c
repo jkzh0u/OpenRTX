@@ -13,6 +13,8 @@
 #include <stdio.h>
 #include <string.h>
 #include "ui/ui_default.h"
+#include "ui/utils.h"
+#include "ui/ui_strings.h"
 
 #ifdef CONFIG_UI_FM_SCREEN
 
@@ -186,12 +188,17 @@ static void _ui_mdMeter(const char *l1, unsigned v1, unsigned max1, color_t c1,
     const uint16_t gap = 3;
 
     _ui_mdMeterArea(&pos, &width, &height);
+    uint16_t label = gfx_getTextWidth(FONT_SIZE_5PT, "VOL") + 4;
+#ifdef CONFIG_VOLUME_NOT_READ
+    /* The knob sets the volume in hardware: nothing to show */
+    uint16_t bar = (height - gap) / 2;
+#else
     uint16_t vol = height / 8;
     uint16_t bar = (height - vol - 2 * gap) / 2;
-    uint16_t label = gfx_getTextWidth(FONT_SIZE_5PT, "VOL") + 4;
 
     _ui_mdBar(pos, width, vol, label, "VOL", last_state.volume, 255, mdMuted);
     pos.y += vol + gap;
+#endif
     _ui_mdBar(pos, width, bar, label, l1, v1, max1, c1);
     if (mark > 0 && mark <= max1) {
         uint16_t x = pos.x + label + (width - label - 1) * mark / max1;
@@ -211,6 +218,26 @@ static void _ui_mdFreq(char *buf, size_t len, uint32_t hz)
 {
     snprintf(buf, len, "%lu.%05lu", (unsigned long)(hz / 1000000),
              (unsigned long)(hz % 1000000 / 10));
+}
+
+/**
+ * A frequency on the big line as on a Motorola: MHz with 3 decimals in the
+ * big font, the last 2 (10 Hz) smaller after them, all centred.
+ */
+static void _ui_mdBigFreq(point_t pos, uint32_t hz, color_t color)
+{
+    char big[12], small[4];
+    snprintf(big, sizeof(big), "%lu.%03lu", (unsigned long)(hz / 1000000),
+             (unsigned long)(hz % 1000000 / 1000));
+    snprintf(small, sizeof(small), "%02lu", (unsigned long)(hz % 1000 / 10));
+
+    uint16_t wb = _ui_mdTextWidth(FONT_SIZE_16PT, big);
+    uint16_t ws = _ui_mdTextWidth(FONT_SIZE_10PT, small);
+    int x = ((int)CONFIG_SCREEN_WIDTH - wb - ws - 2) / 2;
+    pos.x = (uint16_t)(x < 0 ? 0 : x);
+    gfx_print(pos, FONT_SIZE_16PT, TEXT_ALIGN_LEFT, color, "%s", big);
+    pos.x += wb + 2;
+    gfx_print(pos, FONT_SIZE_10PT, TEXT_ALIGN_LEFT, color, "%s", small);
 }
 
 /** Big and small line positions, a little apart on a 128-line screen */
@@ -334,7 +361,7 @@ void _ui_drawFmMain(ui_state_t *ui_state, bool memory)
         snprintf(text, sizeof(text), "Ch %u  %s", last_state.channel_index + 1,
                  freq);
     } else {
-        _ui_mdBigLine(big, FONT_SIZE_16PT, 0, NULL, color, freq, color);
+        _ui_mdBigFreq(big, tx ? ch->tx_frequency : ch->rx_frequency, color);
         if (ch->tx_frequency != ch->rx_frequency) {
             char other[16];
             _ui_mdFreq(other, sizeof(other),
@@ -399,6 +426,128 @@ void _ui_drawFmMain(ui_state_t *ui_state, bool memory)
                     rx ? mdVoice : _ui_mdTraffic(slevel, 7, 4), mark, "SQL",
                     sql, 15, yellow_fab413);
 }
+
+#ifdef CONFIG_M17
+/**
+ * M17 main screen, laid out as the FM one: the settings in effect (CAN,
+ * destination, power), then large the frequency or channel name, or while
+ * receiving the caller's callsign in green, red while transmitting; below
+ * it who the call is to, the relay or reflector and the text sent with it.
+ * The meter shows the signal, and the microphone when transmitting.
+ */
+void _ui_drawM17Main(ui_state_t *ui_state, bool memory)
+{
+    const channel_t *ch = &last_state.channel;
+    rtxStatus_t rtx = rtx_getCurrentStatus();
+    bool tx = (rtx.opStatus == TX);
+    bool call = !tx && rtx.lsfOk;
+    point_t big, small;
+    char text[64], freq[16];
+    const char *dst = (strnlen(rtx.destination_address, 10) == 0) ?
+                          currentLanguage->broadcast :
+                          rtx.destination_address;
+
+    _ui_mdLines(&big, &small);
+
+    /* Line 1: the mode, CAN, destination, power */
+    struct mdPiece p[4];
+    size_t n = 0;
+    snprintf(p[n].text, sizeof(p[n].text), "M17");
+    p[n++].color = color_white;
+    snprintf(p[n].text, sizeof(p[n].text), "CAN %u",
+             last_state.settings.m17_can);
+    p[n++].color = mdMuted;
+    snprintf(p[n].text, sizeof(p[n].text), "to %s", dst);
+    p[n++].color = mdGroup;
+    uint32_t mw = ch->power;
+    if (ch->rx_only)
+        snprintf(p[n].text, sizeof(p[n].text), "RX only");
+    else if (mw % 1000 == 0)
+        snprintf(p[n].text, sizeof(p[n].text), "%luW",
+                 (unsigned long)(mw / 1000));
+    else
+        snprintf(p[n].text, sizeof(p[n].text), "%lu.%luW",
+                 (unsigned long)(mw / 1000), (unsigned long)(mw % 1000 / 100));
+    p[n++].color = mdMuted;
+    point_t l1 = layout.line1_pos;
+#if CONFIG_SCREEN_HEIGHT > 127
+    l1.y += 2;
+#endif
+    _ui_mdPieces(l1, FONT_SIZE_6PT, p, n);
+
+    _ui_mdFreq(freq, sizeof(freq), tx ? ch->tx_frequency : ch->rx_frequency);
+    color_t smallColor = mdMuted;
+
+    if (ui_state->edit_mode) {
+        /* # : the destination being typed */
+        snprintf(text, sizeof(text), "%s_", ui_state->new_callsign);
+        _ui_mdBigLine(big, FONT_SIZE_16PT, 0, "To ", mdMuted, text,
+                      yellow_fab413);
+        snprintf(text, sizeof(text), "green sets, red cancels");
+    } else if (call) {
+        _ui_mdBigLine(big, FONT_SIZE_16PT, 0, NULL, mdVoice, rtx.M17_src,
+                      mdVoice);
+        smallColor = mdVoice;
+        if (rtx.M17_meta_text[0] != '\0') {
+            /* The text sent with the call, scrolling */
+            char msg[22];
+            scrollTextPeek(rtx.M17_meta_text, msg, sizeof(msg),
+                           ui_state->m17_meta_text_scroll_position);
+            long long now = getTick();
+            if (now - ui_state->m17_meta_text_last_scroll_tick >= 150) {
+                scrollTextAdvance(rtx.M17_meta_text, sizeof(msg),
+                                  &ui_state->m17_meta_text_scroll_position);
+                ui_state->m17_meta_text_last_scroll_tick = now;
+            }
+            snprintf(text, sizeof(text), "%s", msg);
+            smallColor = mdGroup;
+        } else if (rtx.M17_link[0] != '\0') {
+            snprintf(text, sizeof(text), "to %s via %s", rtx.M17_dst,
+                     rtx.M17_link);
+        } else if (rtx.M17_refl[0] != '\0') {
+            snprintf(text, sizeof(text), "to %s  %s", rtx.M17_dst,
+                     rtx.M17_refl);
+        } else {
+            snprintf(text, sizeof(text), "to %s  S%u", rtx.M17_dst,
+                     rssiToSlevel(last_state.rssi));
+        }
+    } else {
+        if (rtx.M17_meta_text[0] == '\0')
+            ui_state->m17_meta_text_scroll_position = 0;
+        color_t color = tx ? mdTx : color_white;
+        if (memory) {
+            _ui_mdBigLine(big, FONT_SIZE_16PT, 0, NULL, color, ch->name, color);
+            snprintf(text, sizeof(text), "Ch %u  %s",
+                     last_state.channel_index + 1, freq);
+        } else {
+            _ui_mdBigFreq(big, tx ? ch->tx_frequency : ch->rx_frequency, color);
+            uint32_t step = freq_steps[last_state.step_index];
+            if (step % 1000 == 0)
+                snprintf(text, sizeof(text), "VFO  step %luk",
+                         (unsigned long)(step / 1000));
+            else
+                snprintf(text, sizeof(text), "VFO  step %lu.%02luk",
+                         (unsigned long)(step / 1000),
+                         (unsigned long)(step % 1000 / 10));
+        }
+        if (tx) {
+            snprintf(text, sizeof(text), "TX to %s", dst);
+            smallColor = mdTx;
+        }
+    }
+    char fitted[64];
+    snprintf(fitted, sizeof(fitted), "%s", text);
+    _ui_mdFit(fitted, layout.line4_font,
+              CONFIG_SCREEN_WIDTH - 2 * layout.horizontal_pad);
+    gfx_print(small, layout.line4_font, TEXT_ALIGN_CENTER, smallColor, "%s",
+              fitted);
+
+    unsigned slevel = rssiToSlevel(last_state.rssi);
+    _ui_mdMeter("SIG", slevel, 11, call ? mdVoice : _ui_mdTraffic(slevel, 7, 4),
+                0, "MIC", tx ? platform_getMicLevel() : 0, 255,
+                tx ? mdTx : mdMuted);
+}
+#endif
 
 #ifdef CONFIG_FAST_COPY
 /**

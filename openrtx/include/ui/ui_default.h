@@ -95,7 +95,8 @@ enum SetRxTx
 // menu elements even if some elements may be missing (GPS)
 enum menuItems
 {
-    M_BANK = 0,
+    M_SETTINGS = 0,
+    M_BANK,
     M_CHANNEL,
     M_CONTACTS,
 #ifdef CONFIG_GPS
@@ -111,7 +112,6 @@ enum menuItems
     M_MESSAGES,
     M_ACTIVITY,
 #endif
-    M_SETTINGS,
     M_INFO,
 #ifdef CONFIG_SELFTEST
     M_SELF_TEST,
@@ -190,6 +190,7 @@ enum settingsTetraItems
     T_ROAM,
     T_ALARM_BEEP,
     T_KEEP_FILTER,
+    T_LAST_CALL,
 #ifdef CONFIG_TETRA_CALLREC
     T_SAVE_CALLS,
 #endif
@@ -437,6 +438,18 @@ enum {
 /** Draw the self test (ui_menu.c). */
 void _ui_drawSelfTest(ui_state_t *ui_state);
 #endif
+
+/**
+ * First row of a list on screen: the list scrolls only when the selection
+ * would leave the screen, so moving back up moves the selection bar, not
+ * the list.
+ *
+ * @param sel: selected row.
+ * @param rows: rows on the screen.
+ * @param count: rows in the list, 0 if not known.
+ * @return the first row to draw.
+ */
+uint16_t _ui_listFirst(uint16_t sel, uint16_t rows, uint16_t count);
 
 extern layout_t layout;
 extern state_t last_state;

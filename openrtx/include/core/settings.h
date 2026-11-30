@@ -67,7 +67,7 @@ typedef struct
             tetraJoinOff     : 1,  // Do not join calls late on other carriers
             tetraSaveCalls   : 2,  // Calls saved: 0 none, 1 all, 2 marked,
                                    // 3 in the filter (TetraCallRec.h)
-            _tetraReserved   : 1;
+            tetraLastCallOff : 1;  // Line 1 empty, not the last call
     uint8_t tetraFilter;          // Talkgroup filter last picked
 #endif
 #ifdef CONFIG_ROGER_BEEP

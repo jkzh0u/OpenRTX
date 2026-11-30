@@ -131,6 +131,7 @@ extern void _ui_reset_menu_anouncement_tracking();
 // TODO: get these from ui strings / currentLanguage
 const char *menu_items[] =
 {
+    "Settings",
     "Banks",
     "Channels",
     "Contacts",
@@ -147,7 +148,6 @@ const char *menu_items[] =
     "Messages",
     "Activity",
 #endif
-    "Settings",
     "Info",
 #ifdef CONFIG_SELFTEST
     "Self test",
@@ -256,6 +256,7 @@ const char *settings_tetra_items[] =
     "Cell tracking",
     "Alarm beep",
     "Keep filter",
+    "Last call",
 #ifdef CONFIG_TETRA_CALLREC
     "Save calls",
 #endif
@@ -730,6 +731,7 @@ static int _ui_fsm_loadChannel(int16_t channel_index, bool *sync_rtx)
     return result;
 }
 
+#ifndef CONFIG_UI_FM_SCREEN
 static void _ui_fsm_confirmVFOInput(bool *sync_rtx)
 {
     vp_flush();
@@ -776,6 +778,7 @@ static void _ui_fsm_confirmVFOInput(bool *sync_rtx)
 
     vp_play();
 }
+#endif
 
 #ifdef CONFIG_TETRA
 /* In ui_main.c */
@@ -842,6 +845,9 @@ static void _ui_changeTetraSetting(uint8_t item, bool on)
         case T_KEEP_FILTER:
             state.settings.tetraFilterReset = !on;
             break;
+        case T_LAST_CALL:
+            state.settings.tetraLastCallOff = !on;
+            break;
 #ifdef CONFIG_TETRA_CALLREC
         case T_SAVE_CALLS:
             // Off, All, Marked, Filter: up the next, down the one before
@@ -870,11 +876,13 @@ static keyboard_t tetraPendingKey;
 
 /**
  * Short press of # or *: next / previous talkgroup filter, or release a
- * held talkgroup. Of 0: recent calls.
+ * held talkgroup. Of 0: recent calls. Of red: search for the best signal.
  */
 static void _ui_tetraShortKey(keyboard_t key)
 {
-    if(key == KEY_0)
+    if(key == KEY_ESC)
+        tetraStatus_requestSearch();
+    else if(key == KEY_0)
     {
         ui_state.last_main_state = state.ui_screen;
         ui_state.menu_selected = 0;
@@ -895,7 +903,9 @@ static void _ui_tetraShortKey(keyboard_t key)
  * - long #: hold the current or last heard talkgroup, or release it;
  * - long *: switch line 1 between the last call heard and the signal;
  * - 0, on release: recent calls;
- * - long 0: search the known carriers for the best signal.
+ * - long 0, or red on release: search the known carriers for the best
+ *   signal;
+ * - long red: left to the screen, VFO / memory mode.
  *
  * @return true if the key was used.
  */
@@ -939,11 +949,16 @@ static bool _ui_tetraKeys(kbd_msg_t msg)
             tetraStatus_requestSearch();
             return true;
         }
+        // Long red: the screen switches VFO / memory mode
+        if(msg.keys & KEY_ESC)
+            tetraPendingKey = 0;
         return false;
     }
 
     if(msg.keys & KEY_HASH)
         tetraPendingKey = KEY_HASH;
+    else if(msg.keys & KEY_ESC)
+        tetraPendingKey = KEY_ESC;
     else if(msg.keys & KEY_STAR)
         tetraPendingKey = KEY_STAR;
     else if(msg.keys & KEY_0)
@@ -1445,6 +1460,120 @@ static uint16_t _ui_scanChannelCount(void)
     return n;
 }
 
+/* Inside CONFIG_SCAN: it counts the channels with _ui_scanChannelCount() */
+#ifdef CONFIG_UI_FM_SCREEN
+#define UI_MEMORY_BY_MODE
+#endif
+
+#ifdef UI_MEMORY_BY_MODE
+/**
+ * Read a memory channel by its index in memory mode (in the bank, if one is
+ * active), without selecting it.
+ *
+ * @return -1 if there is no such channel.
+ */
+static int _ui_readMemoryChannel(int32_t idx, channel_t *ch)
+{
+    if(state.bank_enabled)
+    {
+        bankHdr_t bank = { 0 };
+        cps_readBankHeader(&bank, state.bank);
+        if((idx < 0) || (idx >= bank.ch_count))
+            return -1;
+        idx = cps_readBankData(state.bank, idx);
+    }
+
+    return cps_readChannel(ch, idx);
+}
+
+/**
+ * The first memory channel of a mode from one on, in a direction, wrapping
+ * around: memory mode keeps to the channels of the mode it is in, FM or T
+ * mode.
+ *
+ * @param from: index to look at first.
+ * @param dir: +1 or -1.
+ * @param mode: the mode.
+ * @return its index, or -1 if no channel has that mode.
+ */
+static int32_t _ui_memoryChannelOfMode(int32_t from, int dir, uint8_t mode)
+{
+    uint16_t count = _ui_scanChannelCount();
+    channel_t ch;
+
+    for(uint16_t tries = 0; tries < count; tries++)
+    {
+        int32_t idx = ((from + dir * (int32_t)tries) % count + count) % count;
+        if((_ui_readMemoryChannel(idx, &ch) != -1) && (ch.mode == mode))
+            return idx;
+    }
+
+    return -1;
+}
+
+/* Last memory channel used in each mode, -1 for none yet */
+static int16_t memoryIndexOfMode[OPMODE_TETRA + 1] = { -1, -1, -1, -1, -1 };
+
+/* Last VFO of each mode: red keeps to the mode it is in, both ways */
+static channel_t vfoOfMode[OPMODE_TETRA + 1];
+static bool vfoOfModeSet[OPMODE_TETRA + 1];
+
+/**
+ * The VFO to go back to from memory mode: the last one of the memory
+ * channel's mode, else one on the memory channel's frequency in that mode.
+ */
+static void _ui_fsm_vfoOfMode(void)
+{
+    uint8_t mode = state.channel.mode;
+    if((mode > OPMODE_TETRA) || (state.vfo_channel.mode == mode))
+        return;
+
+    if(vfoOfModeSet[mode])
+    {
+        state.vfo_channel = vfoOfMode[mode];
+        return;
+    }
+
+    state.vfo_channel = state.channel;
+    state.vfo_channel.name[0] = '\0';
+    state.vfo_channel.rx_only = 0;
+}
+
+/**
+ * Memory mode from the VFO: on the last channel used in the VFO's mode, or
+ * the first one of that mode, else on the last channel as before.
+ *
+ * @return as _ui_fsm_loadChannel().
+ */
+static int _ui_fsm_enterMemory(bool *sync_rtx)
+{
+    uint8_t mode = state.channel.mode;
+    int32_t from = state.channel_index;
+    if((mode <= OPMODE_TETRA) && (memoryIndexOfMode[mode] >= 0))
+        from = memoryIndexOfMode[mode];
+
+    int32_t idx = _ui_memoryChannelOfMode(from, 1, mode);
+    if(idx < 0)
+        idx = state.channel_index;
+
+    return _ui_fsm_loadChannel((int16_t)idx, sync_rtx);
+}
+
+/**
+ * Up or down in memory mode: the next channel of the same mode.
+ *
+ * @param dir: +1 or -1.
+ */
+static void _ui_fsm_stepMemory(int dir, bool *sync_rtx)
+{
+    int32_t idx = _ui_memoryChannelOfMode(state.channel_index + dir, dir,
+                                          state.channel.mode);
+    if(idx < 0)
+        idx = state.channel_index + dir;
+    _ui_fsm_loadChannel((int16_t)idx, sync_rtx);
+}
+#endif /* UI_MEMORY_BY_MODE */
+
 /** The next memory channel, the FM ones only */
 static void _ui_scanHopMemory(bool *sync_rtx)
 {
@@ -1848,6 +1977,35 @@ static bool _ui_dtmfKey(kbd_msg_t msg)
 #endif
 
 #ifdef CONFIG_REPLAY
+#ifdef CONFIG_TORCH
+/**
+ * P1, on any screen: the torch on top of the radio on or off. Acts when
+ * let go; held, nothing.
+ *
+ * @return true if the key was used.
+ */
+static bool _ui_torchKey(kbd_msg_t msg)
+{
+    static bool pending;
+    static bool on;
+
+    if (pending && (msg.keys & KEY_F1) == 0) {
+        pending = false;
+        on = !on;
+        if (on)
+            platform_ledOn(WHITE);
+        else
+            platform_ledOff(WHITE);
+        return msg.keys == 0;
+    }
+    if ((msg.keys & KEY_F1) == 0)
+        return false;
+
+    pending = !msg.long_press;
+    return true;
+}
+#endif
+
 /* In ui_modes.c */
 extern void _ui_drawReplay(void);
 
@@ -2202,6 +2360,39 @@ static void _ui_memoryKeys(kbd_msg_t msg)
 }
 #endif
 
+#ifdef CONFIG_UI_FM_SCREEN
+/**
+ * Take the frequency typed in the VFO, the digits not typed as 0: receive
+ * on it, transmit with the repeater shift the VFO had (none if that is out
+ * of band). No separate transmit frequency to type.
+ */
+static void _ui_fsm_applyVfoFreq(bool *sync_rtx)
+{
+    state.ui_screen = MAIN_VFO;
+    if(ui_state.input_position == 0)
+        return;
+
+    freq_t rx = ui_state.new_rx_frequency;
+    if(!_ui_freq_check_limits(rx))
+    {
+        vp_announceError(vpqInit);
+        vp_play();
+        return;
+    }
+
+    int32_t shift = (int32_t)(state.channel.tx_frequency
+                              - state.channel.rx_frequency);
+    freq_t tx = rx + shift;
+    if(!_ui_freq_check_limits(tx))
+        tx = rx;
+    state.channel.rx_frequency = rx;
+    state.channel.tx_frequency = tx;
+    *sync_rtx = true;
+    vp_announceFrequencies(rx, tx, vpqInit);
+    vp_play();
+}
+#endif
+
 static void _ui_fsm_insertVFONumber(kbd_msg_t msg, bool *sync_rtx)
 {
     // Advance input position
@@ -2224,6 +2415,13 @@ static void _ui_fsm_insertVFONumber(kbd_msg_t msg, bool *sync_rtx)
         ui_state.new_rx_frequency = _ui_freq_add_digit(ui_state.new_rx_frequency,
                                                        ui_state.input_position,
                                                        ui_state.input_number);
+        #ifdef CONFIG_UI_FM_SCREEN
+        if(ui_state.input_position >= FREQ_DIGITS)
+        {
+            _ui_fsm_applyVfoFreq(sync_rtx);
+            return;
+        }
+        #endif
         if(ui_state.input_position >= FREQ_DIGITS)
         {// queue the rx freq just completed.
             vp_queueFrequency(ui_state.new_rx_frequency);
@@ -2800,6 +2998,9 @@ static void _ui_menuDown(uint8_t menu_entries)
     vp_playMenuBeepIfNeeded(ui_state.menu_selected==0);
 }
 
+/* Last selection on each screen, for going back to the item left from */
+static uint8_t menuSelOfScreen[SELF_TEST + 1];
+
 static void _ui_menuBack(uint8_t prev_state)
 {
     if(ui_state.edit_mode)
@@ -2810,8 +3011,11 @@ static void _ui_menuBack(uint8_t prev_state)
     {
         // Return to previous menu
         state.ui_screen = prev_state;
-        // Reset menu selection
+        // On the item it was left from; the main screens start over
         ui_state.menu_selected = 0;
+        if((prev_state <= SELF_TEST) && (prev_state != MAIN_VFO)
+           && (prev_state != MAIN_MEM))
+            ui_state.menu_selected = menuSelOfScreen[prev_state];
         vp_playMenuBeepIfNeeded(true);
     }
 }
@@ -3021,8 +3225,14 @@ void ui_drawSplashScreen()
     static const fontSize_t call_font = FONT_SIZE_6PT;
     #endif
 
+    #ifdef CONFIG_SPLASH_LOGO
+    // A radio's own start screen (hwconfig.h)
+    gfx_print(logo_orig, logo_font, TEXT_ALIGN_CENTER, yellow_fab413, CONFIG_SPLASH_LOGO);
+    gfx_print(call_orig, call_font, TEXT_ALIGN_CENTER, color_white, CONFIG_SPLASH_LINE);
+    #else
     gfx_print(logo_orig, logo_font, TEXT_ALIGN_CENTER, yellow_fab413, "O P N\nR T X");
     gfx_print(call_orig, call_font, TEXT_ALIGN_CENTER, color_white, state.settings.callsign);
+    #endif
 
     vp_announceSplashScreen();
 }
@@ -3143,6 +3353,12 @@ void ui_updateFSM(bool *sync_rtx)
         msg.value = event.payload;
         bool f1Handled = false;
         enum vpQueueFlags queueFlags = vp_getVoiceLevelQueueFlags();
+#ifdef CONFIG_TORCH
+        // P1: torch, on any screen, without waking the display (not in the
+        // self test, which shows the key)
+        if((state.ui_screen != SELF_TEST) && _ui_torchKey(msg))
+            return;
+#endif
         // If we get out of standby, we ignore the kdb event
         // unless is the MONI key for the MACRO functions
         if (_ui_exitStandby(now) && !(msg.keys & KEY_MONI))
@@ -3210,6 +3426,8 @@ void ui_updateFSM(bool *sync_rtx)
 #endif
 
         int priorUIScreen = state.ui_screen;
+        if(state.ui_screen <= SELF_TEST)
+            menuSelOfScreen[state.ui_screen] = ui_state.menu_selected;
         switch(state.ui_screen)
         {
             // VFO screen
@@ -3301,7 +3519,16 @@ void ui_updateFSM(bool *sync_rtx)
                     {
                         // Save VFO channel
                         state.vfo_channel = state.channel;
+                        #ifdef UI_MEMORY_BY_MODE
+                        if(state.channel.mode <= OPMODE_TETRA)
+                        {
+                            vfoOfMode[state.channel.mode] = state.channel;
+                            vfoOfModeSet[state.channel.mode] = true;
+                        }
+                        int result = _ui_fsm_enterMemory(sync_rtx);
+                        #else
                         int result = _ui_fsm_loadChannel(state.channel_index, sync_rtx);
+                        #endif
                         // Read successful and channel is valid
                         if(result != -1)
                         {
@@ -3426,13 +3653,23 @@ void ui_updateFSM(bool *sync_rtx)
                 #endif
                 else if(msg.keys & KEY_ENTER)
                 {
+                    #ifdef CONFIG_UI_FM_SCREEN
+                    _ui_fsm_applyVfoFreq(sync_rtx);
+                    #else
                     _ui_fsm_confirmVFOInput(sync_rtx);
+                    #endif
                 }
                 else if(msg.keys & KEY_ESC)
                 {
                     // Cancel frequency input, return to VFO mode
                     state.ui_screen = MAIN_VFO;
                 }
+                #ifdef CONFIG_UI_FM_SCREEN
+                else if(msg.keys & (KEY_UP | KEY_DOWN))
+                {
+                    // No transmit frequency to switch to
+                }
+                #endif
                 else if(msg.keys & KEY_UP || msg.keys & KEY_DOWN)
                 {
                     if(ui_state.input_set == SET_RX)
@@ -3558,6 +3795,13 @@ void ui_updateFSM(bool *sync_rtx)
                     }
                     else if(msg.keys & KEY_ESC)
                     {
+                        #ifdef UI_MEMORY_BY_MODE
+                        // Remembered for coming back in this mode
+                        if(state.channel.mode <= OPMODE_TETRA)
+                            memoryIndexOfMode[state.channel.mode] =
+                                state.channel_index;
+                        _ui_fsm_vfoOfMode();
+                        #endif
                         // Restore VFO channel
                         state.channel = state.vfo_channel;
                         // Update RTX configuration
@@ -3605,14 +3849,22 @@ void ui_updateFSM(bool *sync_rtx)
                     }
                     else if(msg.keys & KEY_UP || msg.keys & KNOB_RIGHT)
                     {
+                        #ifdef UI_MEMORY_BY_MODE
+                        _ui_fsm_stepMemory(1, sync_rtx);
+                        #else
                         _ui_fsm_loadChannel(state.channel_index + 1, sync_rtx);
+                        #endif
                         vp_announceChannelName(&state.channel,
                                                state.channel_index+1,
                                                queueFlags);
                     }
                     else if(msg.keys & KEY_DOWN || msg.keys & KNOB_LEFT)
                     {
+                        #ifdef UI_MEMORY_BY_MODE
+                        _ui_fsm_stepMemory(-1, sync_rtx);
+                        #else
                         _ui_fsm_loadChannel(state.channel_index - 1, sync_rtx);
+                        #endif
                         vp_announceChannelName(&state.channel,
                                                state.channel_index+1,
                                                queueFlags);

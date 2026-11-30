@@ -150,19 +150,79 @@ static void announceMenuItemIfNeeded(char* name, char* value, bool editMode)
     vp_play();
 }
 
+/**
+ * Width of a text in pixels. gfx_getTextWidth() stops counting at the
+ * screen width: measure a few letters at a time.
+ */
+static uint16_t _ui_menuTextWidth(fontSize_t font, const char *text)
+{
+    char part[5];
+    uint16_t width = 0;
+    size_t len = strlen(text);
+
+    for (size_t i = 0; i < len; i += sizeof(part) - 1) {
+        snprintf(part, sizeof(part), "%s", text + i);
+        width += gfx_getTextWidth(font, part);
+    }
+    return width;
+}
+
+/**
+ * Print a menu line of a name and its value, the value on the right. When
+ * both do not fit, the value goes a size smaller, and if still too long
+ * the name is cut short: they never overlap.
+ */
+static void _ui_printNameValue(point_t pos, color_t color, char *name,
+                               const char *value)
+{
+    const uint16_t gap = 4;
+    fontSize_t valueFont = layout.menu_font;
+    uint16_t nameW = _ui_menuTextWidth(layout.menu_font, name);
+    uint16_t valueW = _ui_menuTextWidth(valueFont, value);
+
+    if (nameW + gap + valueW > CONFIG_SCREEN_WIDTH
+        && valueFont > FONT_SIZE_5PT) {
+        valueFont = (fontSize_t)(valueFont - 1);
+        valueW = _ui_menuTextWidth(valueFont, value);
+    }
+
+    size_t len = strlen(name);
+    while (len > 1 && nameW + gap + valueW > CONFIG_SCREEN_WIDTH) {
+        name[--len] = '\0';
+        name[len - 1] = '.';
+        nameW = _ui_menuTextWidth(layout.menu_font, name);
+    }
+
+    gfx_print(pos, layout.menu_font, TEXT_ALIGN_LEFT, color, name);
+    gfx_print(pos, valueFont, TEXT_ALIGN_RIGHT, color, value);
+}
+
+uint16_t _ui_listFirst(uint16_t sel, uint16_t rows, uint16_t count)
+{
+    /* One list is on screen at a time: one window for all of them */
+    static uint16_t top;
+
+    if (rows == 0)
+        rows = 1;
+    if (sel < top)
+        top = sel;
+    else if (sel >= top + rows)
+        top = sel - rows + 1;
+    if (count > 0 && top + rows > count)
+        top = (count > rows) ? count - rows : 0;
+    return top;
+}
+
 void _ui_drawMenuList(uint8_t selected, int (*getCurrentEntry)(char *buf, uint8_t max_len, uint8_t index))
 {
     point_t pos = layout.line1_pos;
     // Number of menu entries that fit in the screen height
     uint8_t entries_in_screen = (CONFIG_SCREEN_HEIGHT - 1 - pos.y) / layout.menu_h + 1;
-    uint8_t scroll = 0;
+    uint8_t scroll = _ui_listFirst(selected, entries_in_screen, 0);
     char entry_buf[MAX_ENTRY_LEN] = "";
     color_t text_color = color_white;
     for(int item=0, result=0; (result == 0) && (pos.y < CONFIG_SCREEN_HEIGHT); item++)
     {
-        // If selection is off the screen, scroll screen
-        if(selected >= entries_in_screen)
-            scroll = selected - entries_in_screen + 1;
         // Call function pointer to get current menu entry string
         result = (*getCurrentEntry)(entry_buf, sizeof(entry_buf), item+scroll);
         if(result != -1)
@@ -189,15 +249,12 @@ void _ui_drawMenuListValue(ui_state_t* ui_state, uint8_t selected,
     point_t pos = layout.line1_pos;
     // Number of menu entries that fit in the screen height
     uint8_t entries_in_screen = (CONFIG_SCREEN_HEIGHT - 1 - pos.y) / layout.menu_h + 1;
-    uint8_t scroll = 0;
+    uint8_t scroll = _ui_listFirst(selected, entries_in_screen, 0);
     char entry_buf[MAX_ENTRY_LEN] = "";
     char value_buf[MAX_ENTRY_LEN] = "";
     color_t text_color = color_white;
     for(int item=0, result=0; (result == 0) && (pos.y < CONFIG_SCREEN_HEIGHT); item++)
     {
-        // If selection is off the screen, scroll screen
-        if(selected >= entries_in_screen)
-            scroll = selected - entries_in_screen + 1;
         // Call function pointer to get current menu entry string
         result = (*getCurrentEntry)(entry_buf, sizeof(entry_buf), item+scroll);
         // Call function pointer to get current entry value string
@@ -231,8 +288,7 @@ void _ui_drawMenuListValue(ui_state_t* ui_state, uint8_t selected,
                                              ui_state->edit_mode);
                 }
             }
-            gfx_print(pos, layout.menu_font, TEXT_ALIGN_LEFT, text_color, entry_buf);
-            gfx_print(pos, layout.menu_font, TEXT_ALIGN_RIGHT, text_color, value_buf);
+            _ui_printNameValue(pos, text_color, entry_buf, value_buf);
             pos.y += layout.menu_h;
         }
     }
@@ -1241,6 +1297,9 @@ int _ui_getTetraValueName(char *buf, uint8_t max_len, uint8_t index)
             break;
         case T_ALARM_BEEP:
             on = !last_state.settings.tetraAlarmOff;
+            break;
+        case T_LAST_CALL:
+            on = !last_state.settings.tetraLastCallOff;
             break;
 #ifdef CONFIG_TETRA_CALLREC
         case T_SAVE_CALLS: {

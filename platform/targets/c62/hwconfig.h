@@ -46,6 +46,22 @@ extern "C" {
 #define CONFIG_SPECTRUM
 /* FM scan of the memory channels or the VFO (long 0) */
 #define CONFIG_SCAN
+/*
+ * The volume knob sets the level in hardware: its position cannot be read
+ * (platform_getVolumeLevel() is 0), so no volume bar on the main screens
+ */
+#define CONFIG_VOLUME_NOT_READ
+
+/* Start screen: in place of the OpenRTX logo and the callsign */
+#define CONFIG_SPLASH_LOGO "C 6 2\nT E T R A"
+#define CONFIG_SPLASH_LINE "jkz :)"
+
+/* P1 turns the torch (white LED on top) on and off */
+#define CONFIG_TORCH
+
+/* MOTOTRBO startup notes in the speaker at power on (core/startup_sound.h) */
+#define CONFIG_STARTUP_SOUND
+
 /* FM VOX: transmit while talking, from the microphone level */
 #define CONFIG_VOX
 /* FM AI noise reduction, RNNoise on the CSK6 (lib/rnnoise) */

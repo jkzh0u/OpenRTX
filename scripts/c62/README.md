@@ -49,6 +49,8 @@ It is receive only in T mode.
 5. **Flash** the firmware, the DSP image and your list (FLASHING.md). For a
    first flash, follow [FIRST_FLASH.md](FIRST_FLASH.md), which turns the
    features on in stages.
+   At power on the radio plays the four rising notes of a MOTOTRBO radio,
+   once the start screen lights up.
 6. **Watch the log** with `scripts/c62_log.py` over the same cable
    (section 5, Receive log) to see what the receiver does.
 
@@ -77,13 +79,15 @@ On the main screen, in any mode:
 | Button | Does |
 |---|---|
 | **Green** (Enter) | Open the menu. The **Channels** entry lists the channels of your channel list |
-| **Red** (ESC) | Switch between VFO mode (a frequency) and memory mode (the channel list) |
-| **Up** / **Down** (round key) | VFO: step the frequency. Memory: next / previous channel |
+| **Red** (ESC) | FM: switch between VFO mode (a frequency) and memory mode (the channel list), FM channels only. T mode: search for the best signal, as long **0** |
+| Long **Red** | T mode: switch between VFO mode and memory mode, TETRA channels only |
+| **Up** / **Down** (round key) | VFO: step the frequency. Memory: next / previous channel of the same mode, round from the last to the first |
 | **0** to **9** | VFO: type a frequency, then **Enter**. Memory: type a channel number, see below |
 | Long **1** to **9** | Memory: the side key shortcut of that number, without the side key. Long **9** also unlocks the keypad |
 | Long **5** | VFO: change mode, if 5 is the first digit typed (it is then dropped) |
 | Long **\*** | FM: fast copy, read the channel of a radio keyed next to this one (section 10) |
 | Long **0** | FM: scan the memory channels, or in VFO mode the band (section 10) |
+| **P1** | Torch (the white LED on top) on / off, on any screen, even with the display asleep |
 | **P2** | Instant replay of the last transmission received, FM or T; again while it plays, the one before; held, stop (section 10) |
 | Side key + number | Shortcut, see below |
 
@@ -383,8 +387,9 @@ transmissions, until it has been silent for 2 s. Then another call can take
 over. An alarm call takes over at once. Every call still goes to the recent
 calls. A call also wakes the screen and keeps it on until it ends.
 
-The meter at the bottom has three labelled bars: `VOL` the speaker volume
-(thin, grey), `SIG` the signal strength (S0 to S9+20) and `DEC` the
+The meter at the bottom has two labelled bars (no volume bar: the C62's
+knob sets the volume in hardware, out of the firmware's sight): `SIG` the
+signal strength (S0 to S9+20) and `DEC` the
 decoding quality, full at 10% phase error or better and empty at 45%,
 where decoding fails. `SIG` and `DEC` are green when good, yellow when
 fair and red when poor: from S7 and S4 for the signal, up to 21% and 32%
@@ -561,6 +566,7 @@ first.
 | Cell tracking | Moves between cells by itself (Cell tracking above) | Stays on the channel you picked. A long **0** still searches once |
 | Alarm beep | An alarm call beeps three times and turns the screen red | Red screen only |
 | Keep filter | Starts with the talkgroup filter you last picked | Starts at `TG All` |
+| Last call | Line 1 shows the last call heard and how long ago, e.g. `Transit Control 25s ago` | Line 1 stays empty (short messages still show there, long **\*** still shows the signal figures) |
 | Save calls | Which calls heard are kept on the radio (Saved calls below): All, Marked (talkgroups marked `TF_SAVE` in the channel list), or Filter (the talkgroups the talkgroup filter lets through). Alarm calls are kept in all three. **Up** / **Down** step through them | Off (at first): calls are not kept; the instant replay (**P2**) still works |
 | Freq. correct | Tunes itself so the signal decodes best: the C62 decodes best about 1.6 kHz off the channel frequency, plus its crystal error. Found within about 20 s of decoding and kept across channel changes. Remembered at power off, so the radio starts corrected even on a weak signal. If a strong signal stops decoding for 8 s, it goes back to the remembered correction, then to none, and searches again | Tunes exactly to the channel frequency |
 
@@ -1062,7 +1068,7 @@ The main screen shows, from the top:
   frequency of a split channel or the tuning step; `Receiving S7` while a
   signal opens the squelch, `Transmitting` or the transmit frequency while
   transmitting;
-- the meter: **VOL** (volume knob), **SIG** (signal in S units, with a
+- the meter: **SIG** (signal in S units, with a
   yellow tick where the squelch opens) and **SQL** (squelch level), or
   **MIC** (microphone level) while transmitting.
 
