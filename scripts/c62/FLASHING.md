@@ -26,7 +26,7 @@ this page to set up and make the backup, then
 
   | File | What it is | Flash at |
   |---|---|---|
-  | `zephyr.bin` | The firmware | `0x000000` |
+  | `super62.bin` (`zephyr.bin` when you build it) | The firmware | `0x000000` |
   | `dsp_firmware.bin` | The DSP core's firmware (downloaded by the build) | `0x100000` |
   | `channels.bin` | Your channel list, with `-DC62_CHANNELS=` (README section 6) | `0x2c0000` |
 
