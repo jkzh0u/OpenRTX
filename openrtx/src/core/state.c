@@ -4,6 +4,9 @@
  * SPDX-License-Identifier: GPL-3.0-or-later
  */
 
+#ifdef CONFIG_CHEDITS
+#include "core/chedits.h"
+#endif
 #include "core/ui.h"
 #include <stdio.h>
 #include <string.h>
@@ -53,6 +56,11 @@ void state_init()
      * of a channel list: the VFO itself can always transmit
      */
     state.channel.rx_only = 0;
+
+#ifdef CONFIG_CHEDITS
+    /* The memory channels' edits (core/chedits.h) */
+    chedits_init();
+#endif
 
 /*
      * Initialise remaining fields
@@ -180,6 +188,10 @@ void state_task()
         return;
 
     lastUpdate = getTick();
+
+#ifdef CONFIG_CHEDITS
+    chedits_task();
+#endif
 
     pthread_mutex_lock(&state_mutex);
 
