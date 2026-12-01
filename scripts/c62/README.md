@@ -4,9 +4,12 @@
  - SPDX-License-Identifier: GPL-3.0-or-later
 -->
 
-# Retevis C62: OpenRTX with a TETRA receiver
+# Super62: firmware for the Retevis C62
 
-OpenRTX for the Retevis C62, with a TETRA receiver. The illustrated guides
+**Super62** is firmware for the Retevis C62: a fork of
+[OpenRTX](https://github.com/OpenRTX/OpenRTX) with a TETRA receiver, built
+on SP5WWP's C62 work. The name is after Super 35, the film format that gets
+more out of the same frame. The illustrated guides
 are on **[jkzhou.ca/projects/c62](https://jkzhou.ca/projects/c62)**: the [manual](https://jkzhou.ca/projects/c62/manual) with every
 screen, the menus to [try in the browser](https://jkzhou.ca/projects/c62/manual/try), a
 [flashing guide](https://jkzhou.ca/projects/c62/flashing) and how to [write a channel list](https://jkzhou.ca/projects/c62/channels).
@@ -19,8 +22,9 @@ This build:
 - has an **FM** screen showing width, tones, repeater shift and power, with
   a signal meter marking the squelch level, and an FM settings page
   (section 10);
-- receives **DMR** ("D" mode): who calls whom on each timeslot, the colour
-  code and the recent calls, without the voice (section 11);
+- receives and transmits **DMR** ("D" mode): who calls whom on each
+  timeslot, the colour code and a call history; with the AMBE+2 voice and
+  transmission in builds that turn them on (section 11);
 - reads a **channel list** you flash next to the firmware, with FM channels
   complete with tones and repeater shift, TETRA **talkgroup names** and
   **filters** chosen on the radio (section 6): one
@@ -183,7 +187,8 @@ for the best signal (as long **0**), **ESC** to go back:
 
 The [releases](https://github.com/jkzh0u/OpenRTX/releases) of this fork
 have the firmware ready to flash, downloadable without a GitHub account:
-`zephyr.bin`, `dsp_firmware.bin`, the channel list images of
+`super62.bin` (`zephyr.bin` up to 0.1.0), `dsp_firmware.bin`, the channel
+list images of
 `channels/example.h` and `channels/ttc_tetra.h`, and their SHA-256 sums.
 Flash them as in section 2, or with the
 [flashing guide](https://jkzhou.ca/projects/c62/flashing). Your own channel
@@ -1152,22 +1157,28 @@ receive only, 25 kHz, without tones.
 
 ### Saving FM channels on the radio
 
-**Menu** > **Settings** > **Memory** keeps FM channels on the radio itself,
-as on the Quansheng UV-K5, in 200 slots (M1 to M200):
+**Menu** > **Settings** > **FM** > **Memory** keeps FM channels on the
+radio itself, as on the Quansheng UV-K5, in 200 slots (M1 to M200). It
+lists the slots, each with its name and frequency, or `empty`. **Green** on
+a slot shows what can be done with it:
 
-| Line | Does |
+| Action | Does |
 |---|---|
-| Slot | **Green**, then **Up** / **Down** pick the slot; it shows its name, or `empty` |
-| Save here | **Green** saves the channel in use (the VFO, or a memory channel with any changes made to it) to the slot: frequency, transmit frequency, width, power and tones. Without a name it is named after its frequency |
-| Rename | **Green**, type the name on the keypad (up to 15 characters, like the M17 callsign), **green** to keep it |
+| Go to channel | Memory mode on that channel |
+| Save current here (Replace with current) | Saves the channel in use (the VFO, or a memory channel with any changes made to it) to the slot: frequency, transmit frequency, width, power and tones. Without a name it is named after its frequency |
+| Rename | Type the name on the keypad (up to 15 characters, like the M17 callsign), **green** to keep it |
 | Delete | **Green** twice clears the slot |
 
+An empty slot offers Save only. **Red** goes back a step. The title shows
+what the last action did (`Saved to M5`) until the next key.
+
 Saved channels come after the channel list's channels in memory mode, in
-slot order: with the TTC list's 43 channels, M1 is channel 44. To change
-one, select it, change its settings, and save it to the same slot again.
-They are kept in the flash area after the settings (0x2b4000, 16 kB) and
-survive a new firmware or channel list; Default Settings does not clear
-them. FM only: TETRA channels come from the channel list.
+slot order: with the TTC list's 43 channels, M1 is channel 44. Their width,
+power and tones can also be changed on Settings > FM while on them: the
+change is saved to the slot a few seconds later. They are kept in the flash
+area after the settings (0x2b4000, 16 kB) and survive a new firmware or
+channel list; Default Settings does not clear them. FM only: TETRA channels
+come from the channel list.
 
 ### Fast copy
 

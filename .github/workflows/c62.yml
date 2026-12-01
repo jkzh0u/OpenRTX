@@ -2,9 +2,10 @@
 #
 # SPDX-License-Identifier: GPL-3.0-or-later
 #
-# Retevis C62 firmware: built with the Docker image of scripts/c62 (ListenAI
-# Zephyr fork, fetched by west), as scripts/c62/README.md describes. The
-# artifact holds both images cskburn flashes: zephyr.bin and the DSP image.
+# Super62, the Retevis C62 firmware: built with the Docker image of
+# scripts/c62 (ListenAI Zephyr fork, fetched by west), as
+# scripts/c62/README.md describes. The artifact holds both images cskburn
+# flashes: super62.bin (the build's zephyr.bin) and the DSP image.
 
 name: "Build C62"
 
@@ -80,12 +81,12 @@ jobs:
       - name: Collect the images
         run: |
           mkdir c62
-          cp OpenRTX/build_c62/zephyr/zephyr.bin \
-             OpenRTX/build_c62/zephyr/dsp_firmware.bin c62/
+          cp OpenRTX/build_c62/zephyr/zephyr.bin c62/super62.bin
+          cp OpenRTX/build_c62/zephyr/dsp_firmware.bin c62/
           cd c62
-          sha256sum zephyr.bin dsp_firmware.bin > SHA256SUMS
+          sha256sum super62.bin dsp_firmware.bin > SHA256SUMS
           cat > FLASHING.txt <<'EOF'
-          OpenRTX for the Retevis C62, branch ${{ github.ref_name }}, commit ${{ github.sha }}
+          Super62, OpenRTX for the Retevis C62, branch ${{ github.ref_name }}, commit ${{ github.sha }}
 
           Flash with cskburn (https://github.com/LISTENAI/cskburn/releases)
           over the Kenwood programming cable. Burn mode: radio off, hold the
@@ -99,7 +100,7 @@ jobs:
 
             cskburn -s /dev/ttyUSB0 -C 6 -b 115200 -v --verify-all \
                 0x100000 dsp_firmware.bin \
-                0x000000 zephyr.bin
+                0x000000 super62.bin
 
           Power the radio off and on normally afterwards.
           EOF
@@ -107,14 +108,14 @@ jobs:
       - name: Upload the C62 firmware
         uses: actions/upload-artifact@v4
         with:
-          name: openrtx-c62
+          name: super62
           path: c62/
           if-no-files-found: error
 
       # A download for everyone, without a GitHub account and without
       # expiry: the c62-latest pre-release, replaced at each push to the
       # c62/tetra branch, at fixed URLs such as
-      # https://github.com/<owner>/OpenRTX/releases/download/c62-latest/zephyr.bin
+      # https://github.com/<owner>/OpenRTX/releases/download/c62-latest/super62.bin
       - name: Publish the c62-latest pre-release
         if: github.event_name == 'push' && github.ref == 'refs/heads/c62/tetra'
         env:
@@ -124,5 +125,5 @@ jobs:
           gh release delete c62-latest --repo "$REPO" --cleanup-tag --yes || true
           gh release create c62-latest c62/* --repo "$REPO" \
               --target "$GITHUB_SHA" --prerelease \
-              --title "C62 latest build ($(git -C OpenRTX describe --tags --always))" \
+              --title "Super62 latest build ($(git -C OpenRTX describe --tags --always))" \
               --notes-file c62/FLASHING.txt

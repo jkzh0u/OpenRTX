@@ -30,8 +30,8 @@ NOTE = """<!--
  - file, then run the script.
 -->
 
-> A fork of [OpenRTX](https://github.com/OpenRTX/OpenRTX) for the Retevis
-> C62. The README of OpenRTX itself is [README.md](../README.md); this one is
+> Super62: a fork of [OpenRTX](https://github.com/OpenRTX/OpenRTX) for the
+> Retevis C62. The README of OpenRTX itself is [README.md](../README.md); this one is
 > [scripts/c62/README.md](../scripts/c62/README.md).
 
 """
