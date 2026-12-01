@@ -308,6 +308,18 @@ size_t chlist_dmrCount(void)
     return nDmr;
 }
 
+bool chlist_dmrContact(size_t i, uint32_t *id, const char **name)
+{
+    if (i >= nDmr)
+        return false;
+    uint32_t strAt = DMR_HEADER_SIZE + (uint32_t)nDmr * DMR_SIZE
+                   + (uint32_t)nDmrKeys * DMR_KEY_SIZE;
+    const uint8_t *r = dmrImg + DMR_HEADER_SIZE + i * DMR_SIZE;
+    *id = rd32(r) & 0xffffff;
+    *name = (const char *)dmrImg + strAt + rd32(r + 4);
+    return true;
+}
+
 bool chlist_dmrKey(size_t channel, uint8_t key[5], uint8_t *keyId)
 {
     const uint8_t *keys = dmrImg + DMR_HEADER_SIZE + (uint32_t)nDmr * DMR_SIZE;

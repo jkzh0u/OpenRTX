@@ -161,6 +161,16 @@ bool chlist_range(size_t i, struct chlistRange *out);
 size_t chlist_dmrCount(void);
 
 /**
+ * A DMR contact by index, in ID order.
+ *
+ * @param i: 0 onwards.
+ * @param id: destination, the ID or talkgroup.
+ * @param name: destination, its name.
+ * @return false past the last one.
+ */
+bool chlist_dmrContact(size_t i, uint32_t *id, const char **name);
+
+/**
  * The privacy key of a DMR channel.
  *
  * @param channel: the channel's index, 0 the first.

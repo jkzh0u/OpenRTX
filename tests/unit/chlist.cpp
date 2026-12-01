@@ -164,6 +164,15 @@ TEST_CASE("DMR contacts follow the channel list image", "[chlist]")
     REQUIRE(std::strcmp(chlist_dmrName(7654321), "Radio Two") == 0);
     REQUIRE(chlist_dmrName(1111111) == nullptr);
 
+    uint32_t cid = 0;
+    const char *cname = nullptr;
+    REQUIRE(chlist_dmrContact(0, &cid, &cname));
+    REQUIRE(cid == 1234567);
+    REQUIRE(std::strcmp(cname, "Radio One") == 0);
+    REQUIRE(chlist_dmrContact(1, &cid, &cname));
+    REQUIRE(cid == 7654321);
+    REQUIRE_FALSE(chlist_dmrContact(2, &cid, &cname));
+
     uint8_t k[5], kid = 0;
     REQUIRE(chlist_dmrKey(2, k, &kid));
     REQUIRE(kid == 1);
