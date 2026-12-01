@@ -5,6 +5,7 @@
  */
 
 #include <errno.h>
+#include <math.h>
 #include <stdio.h>
 #include <string.h>
 #include <csk6_cm33/include/cache.h>
@@ -86,13 +87,73 @@ struct input_state {
     unsigned int phase;
 };
 
+/*
+ * Application audio below 48 kHz (8 kHz speech: DMR, TETRA, M17, replay)
+ * brought to 48 kHz through a polyphase low-pass filter, cut off at
+ * 0.48 of its rate: each sample repeated (as before) left images of the speech
+ * above 4 kHz, a harsh edge on the small speaker
+ */
+#define INTERP_TAPS 16      /* Per output phase */
+#define INTERP_MAX_DIV 6    /* 8 kHz */
+#define INTERP_CUTOFF 0.48f /* Of the input rate: flat to 3 kHz */
+
 struct output_state {
     struct endpoint endpoint;
     struct sample_queue fm_queue;
     unsigned int phase;
     int64_t deadline;
     bool draining;
+    /* Interpolation: the last input samples and the filter of the divisor */
+    float hist[INTERP_TAPS];
+    unsigned int histPos;
+    unsigned int coefDiv;
+    float coef[INTERP_MAX_DIV][INTERP_TAPS];
 };
+
+/**
+ * The interpolation filter for a divisor (output samples per input
+ * sample), its phases interleaved: coef[p][k] weighs the input sample k
+ * back for output phase p. Windowed sinc, gain the divisor.
+ */
+static void interp_init(struct output_state *out, unsigned int div)
+{
+    memset(out->hist, 0, sizeof(out->hist));
+    out->histPos = 0;
+    out->coefDiv = div;
+    if (div < 2 || div > INTERP_MAX_DIV)
+        return;
+
+    unsigned int len = INTERP_TAPS * div;
+    float fc = INTERP_CUTOFF / (float)div; /* Of the output rate */
+    float sum = 0;
+    for (unsigned int i = 0; i < len; i++) {
+        float t = (float)i - (float)(len - 1) / 2.0f;
+        float x = 2.0f * 3.14159265f * fc * t;
+        float sinc = (fabsf(x) < 1e-6f) ? 1.0f : sinf(x) / x;
+        float w = 0.54f - 0.46f * cosf(2.0f * 3.14159265f * i / (len - 1));
+        out->coef[i % div][i / div] = sinc * w;
+        sum += sinc * w;
+    }
+    for (unsigned int p = 0; p < div; p++)
+        for (unsigned int k = 0; k < INTERP_TAPS; k++)
+            out->coef[p][k] *= (float)div / sum;
+}
+
+/** The next output sample of an interpolated stream */
+static int16_t interp_sample(struct output_state *out, int16_t in, bool fresh)
+{
+    unsigned int div = out->coefDiv;
+    if (fresh) {
+        out->histPos = (out->histPos + 1) % INTERP_TAPS;
+        out->hist[out->histPos] = (float)in;
+    }
+    const float *c = out->coef[out->phase];
+    float y = 0;
+    for (unsigned int k = 0; k < INTERP_TAPS; k++)
+        y += c[k] * out->hist[(out->histPos + INTERP_TAPS - k) % INTERP_TAPS];
+    (void)div;
+    return (y > 32767.0f) ? 32767 : (y < -32768.0f) ? -32768 : (int16_t)y;
+}
 
 static struct input_state inputs[2] __attribute__((section(".psram_section")));
 static struct output_state outputs[2]
@@ -557,6 +618,11 @@ static int16_t output_sample(unsigned int channel)
     if (ep->ctx == NULL || !ep->ctx->running || out->draining)
         return 0;
     int16_t sample = ep->ctx->buffer[ep->position];
+    if (ep->divisor >= 2 && ep->divisor <= INTERP_MAX_DIV) {
+        if (out->coefDiv != ep->divisor)
+            interp_init(out, ep->divisor);
+        sample = interp_sample(out, sample, out->phase == 0);
+    }
     if (++out->phase == ep->divisor) {
         out->phase = 0;
         ep->position++;
@@ -840,6 +906,8 @@ static int stream_start(uint8_t channel, const void *config,
                 out->phase = 0;
                 out->draining = false;
                 out->deadline = 0;
+                /* Interpolation starts from silence */
+                interp_init(out, ep->divisor);
             }
             ctx->priv = ep;
             ctx->running = 1;
