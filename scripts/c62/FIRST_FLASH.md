@@ -10,7 +10,7 @@ For the first time the current firmware goes on a radio. Most of it has
 only been built and unit tested, never run on a C62, so turn it on in
 stages: if something breaks, you know which stage did it.
 
-Run the commands from the workspace folder (the one that holds `OpenRTX`).
+Run the commands from the workspace folder (the one that holds `Super62`).
 The examples use `/dev/ttyUSB0`: put your cable's port in its place
 (`/dev/cu.…` on a Mac, `COM3` or similar on Windows, with `.\cskburn.exe`).
 [FLASHING.md](FLASHING.md) has how to install `cskburn`, find the port and
@@ -37,12 +37,12 @@ else, note it and carry on.
 
 - [ ] Copy `backup.bin` somewhere other than the laptop (cloud, USB stick)
 - [ ] Your channel list, with the frequency of a strong TETRA cell you can
-      test at standing still: `OpenRTX/scripts/c62/channels/ttc_tetra.h`
+      test at standing still: `Super62/scripts/c62/channels/ttc_tetra.h`
       for Toronto, or your own made from `example.h` (README section 6).
       Check it builds and holds what you expect:
 
-      python3 OpenRTX/scripts/chlist.py my_channels.h -o channels.bin
-      python3 OpenRTX/scripts/chlist.py --show channels.bin
+      python3 Super62/scripts/chlist.py my_channels.h -o channels.bin
+      python3 Super62/scripts/chlist.py --show channels.bin
 
 
 To go back to the stock firmware at any point, flash the backup at 0. It
@@ -61,13 +61,13 @@ Each stage below gives the build options. Build, then flash:
         openrtx-c62 c62-build -DC62_CHANNELS=scripts/c62/channels/ttc_tetra.h \
         <stage options>
 
-(put your own list after `-DC62_CHANNELS=`, relative to the `OpenRTX`
+(put your own list after `-DC62_CHANNELS=`, relative to the `Super62`
 folder.)
 
     cskburn -s /dev/ttyUSB0 -C 6 -b 115200 -v --verify-all \
-        0x100000 OpenRTX/build_c62/zephyr/dsp_firmware.bin \
-        0x2c0000 OpenRTX/build_c62/zephyr/channels.bin \
-        0x000000 OpenRTX/build_c62/zephyr/zephyr.bin
+        0x100000 Super62/build_c62/zephyr/dsp_firmware.bin \
+        0x2c0000 Super62/build_c62/zephyr/channels.bin \
+        0x000000 Super62/build_c62/zephyr/zephyr.bin
 
 `C62_CHANNELS` builds the channel list image `channels.bin` next to the
 firmware. The list only needs flashing the first time and when it
@@ -76,7 +76,7 @@ mode again before every `cskburn` command.
 
 Then start the log and leave it running for the whole stage:
 
-    python3 OpenRTX/scripts/c62_log.py -p /dev/ttyUSB0 -o stage1.log
+    python3 Super62/scripts/c62_log.py -p /dev/ttyUSB0 -o stage1.log
 
 Rename the file for each stage. Build options are remembered, so each
 stage passes all the ones that change.
@@ -244,7 +244,7 @@ Same firmware, no new build. FM, on a local repeater or simplex channel:
       with Up / Down and show on line 1
 - [ ] If you are licensed for it: PTT turns the screen red, MIC moves, a
       second radio hears you (with the tone, if set)
-- [ ] **Settings** > **Memory**: save the VFO to M1, rename it, turn off and
+- [ ] **Settings** > **FM** > **Memory**: save the VFO to M1, rename it, turn off and
       on: it is still there, after the list's channels in memory mode;
       Delete (green twice) clears it
 - [ ] Fast copy: hold **\*** in FM, key a second radio next to the C62
@@ -267,7 +267,7 @@ Same firmware, no new build. FM, on a local repeater or simplex channel:
       radio off and on: they are still there
 - [ ] Messages: after a while in T mode, **Menu** > **Messages** lists the
       short messages heard; **green** shows one in full
-- [ ] Instant replay: after a transmission on FM or T, press **P2**: it
+- [ ] Instant replay: after a transmission in any mode, press **P2**: it
       plays again, `Replay 1/1` at the top; **P2** twice goes back further
 - [ ] If you are licensed for it: DTMF, hold PTT and press **1** **2** **3**
       next to a second radio (or a DTMF decoder app): the tones are heard
@@ -287,9 +287,14 @@ DMR, on the output frequency of a local DMR repeater:
       lines give the frames, bit errors and the longest decode (under
       20000 us, or the speech breaks up)
 - [ ] **#** steps the timeslot filter, **\*** keeps the colour code heard
-      (yellow top left), **0** lists the recent calls
+      (yellow top left), **0** opens the call history
 - [ ] The log has `dmr` lines; send the log if calls are missed or wrong
       (`dmr signal` lines give the decoding quality)
+- [ ] If built with `-DC62_DMR_TX=ON -DC62_DMR_VOICE=ON` and you are
+      licensed for it: set **Settings** > **DMR** > Radio ID, Talkgroup and
+      TX colour code to match a second DMR radio in simplex, on the VFO or
+      a `DMR_CHANNEL`, and talk: it shows your ID and talkgroup and plays
+      your voice
 
 ## If something goes wrong
 

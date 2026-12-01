@@ -19,8 +19,8 @@ this page to set up and make the backup, then
   Baofeng and Retevis radios). Which cables work with the C62 is not known
   yet: if yours does or does not, note its make and chip.
 - **The firmware files.** Download them from the
-  [releases](https://github.com/jkzh0u/OpenRTX/releases), or build them with
-  Docker (README section 1), which puts them in `OpenRTX/build_c62/zephyr/`
+  [releases](https://github.com/jkzh0u/Super62/releases), or build them with
+  Docker (README section 1), which puts them in `Super62/build_c62/zephyr/`
   (the illustrated [flashing guide](https://jkzhou.ca/projects/c62/flashing)
   shows the same steps):
 
@@ -133,7 +133,7 @@ sign, its driver is missing: the cable seller's page, or the chip maker
 ### macOS and Linux
 
 Nothing to do: the commands run from the workspace folder (the one that
-holds `OpenRTX`) and read the files where the build left them.
+holds `Super62`) and read the files where the build left them.
 
 ### Windows
 
@@ -142,7 +142,7 @@ Windows itself, which sees the cable without extra setup. Copy the files
 to `C:\c62`, from the WSL shell in the workspace folder:
 
 ```bash
-cp OpenRTX/build_c62/zephyr/{zephyr,dsp_firmware,channels}.bin /mnt/c/c62/
+cp Super62/build_c62/zephyr/{zephyr,dsp_firmware,channels}.bin /mnt/c/c62/
 ```
 
 (leave out `channels` if you did not build a list).
@@ -200,9 +200,9 @@ macOS and Linux:
 
 ```bash
 cskburn -s PORT -C 6 -b 115200 -v --verify-all \
-    0x100000 OpenRTX/build_c62/zephyr/dsp_firmware.bin \
-    0x2c0000 OpenRTX/build_c62/zephyr/channels.bin \
-    0x000000 OpenRTX/build_c62/zephyr/zephyr.bin
+    0x100000 Super62/build_c62/zephyr/dsp_firmware.bin \
+    0x2c0000 Super62/build_c62/zephyr/channels.bin \
+    0x000000 Super62/build_c62/zephyr/zephyr.bin
 ```
 
 Windows:
@@ -228,14 +228,14 @@ The firmware writes a log on the same cable at 115200 baud. With Python 3
 and `pip install pyserial`:
 
 ```bash
-python3 OpenRTX/scripts/c62_log.py -p PORT -o first.log        # macOS, Linux
+python3 Super62/scripts/c62_log.py -p PORT -o first.log        # macOS, Linux
 ```
 
 ```powershell
-python OpenRTX\scripts\c62_log.py -p PORT -o first.log         # Windows
+python Super62\scripts\c62_log.py -p PORT -o first.log         # Windows
 ```
 
-(on Windows, copy `c62_log.py` next to the other files if the OpenRTX
+(on Windows, copy `c62_log.py` next to the other files if the Super62
 folder is only inside WSL, and run it as `python c62_log.py ...`).
 
 Turn the radio off and on without holding the side key. You should see

@@ -21,7 +21,7 @@
  * Channels, in memory mode order: name, frequency in Hz, and OPMODE_FM,
  * OPMODE_M17, OPMODE_TETRA or OPMODE_DMR. Receive only, 25 kHz.
  */
-CPS_CHANNEL("NOAA WX 1", 162550000, OPMODE_FM)
+CPS_CHANNEL("2m Simplex", 146550000, OPMODE_FM)
 CPS_CHANNEL("M17 Simplex", 433475000, OPMODE_M17)
 CPS_CHANNEL("TETRA Site 1", 390012500, OPMODE_TETRA)
 CPS_CHANNEL("TETRA Site 2", 390037500, OPMODE_TETRA)
@@ -39,6 +39,16 @@ FM_CHANNEL("2m Calling", 146520000, 146520000, 25000, 0, 0)
 FM_CHANNEL("70cm Rptr", 443150000, 448150000, 12500, 1035, 1035)
 FM_CHANNEL("Marine 16", 156800000, 0, 25000, 0, 0)
 FM_CHANNEL("GMRS 1 DCS", 462562500, 462562500, 12500, D023N, D023N)
+
+/*
+ * DMR: names for talkgroups and radio IDs, shown in place of the numbers;
+ * and simplex channels D mode can transmit on (in builds with DMR
+ * transmit, README section 11): name, frequency in Hz, and "" (or a key,
+ * 1 to 10 hex digits, for Enhanced Privacy).
+ */
+DMR_ID(91, "Worldwide")
+DMR_ID(3020, "Ontario")
+DMR_CHANNEL("DMR Simplex", 441000000, "")
 
 /*
  * TETRA talkgroup filters, chosen on the radio with # and *, in this

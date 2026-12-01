@@ -20,10 +20,10 @@
 on SP5WWP's C62 work. The name is after Super 35, the film format that gets
 more out of the same frame. The illustrated guides
 are on **[jkzhou.ca/projects/c62](https://jkzhou.ca/projects/c62)**: the [manual](https://jkzhou.ca/projects/c62/manual) with every
-screen, the menus to [try in the browser](https://jkzhou.ca/projects/c62/manual/try), a
-[flashing guide](https://jkzhou.ca/projects/c62/flashing) and how to [write a channel list](https://jkzhou.ca/projects/c62/channels).
-Ready-made firmware is in the [releases](https://github.com/jkzh0u/OpenRTX/releases).
-This build:
+screen, a [flashing guide](https://jkzhou.ca/projects/c62/flashing) and how to
+[write a channel list](https://jkzhou.ca/projects/c62/channels).
+Ready-made firmware is in the [releases](https://github.com/jkzh0u/Super62/releases).
+This firmware:
 
 - receives **FM** and **M17**, and **TETRA** downlinks ("T" mode): it decodes
   calls, plays clear speech, shows short messages, follows calls to other
@@ -31,9 +31,10 @@ This build:
 - has an **FM** screen showing width, tones, repeater shift and power, with
   a signal meter marking the squelch level, and an FM settings page
   (section 10);
-- receives and transmits **DMR** ("D" mode): who calls whom on each
-  timeslot, the colour code and a call history; with the AMBE+2 voice and
-  transmission in builds that turn them on (section 11);
+- receives **DMR** ("D" mode): who calls whom on each timeslot, the
+  colour code, names from your channel list. DMR voice and DMR transmit
+  are only in builds you make yourself: the AMBE+2 codec is patented, so
+  the releases leave it out (section 11);
 - reads a **channel list** you flash next to the firmware, with FM channels
   complete with tones and repeater shift, TETRA **talkgroup names** and
   **filters** chosen on the radio (section 6): one
@@ -41,15 +42,18 @@ This build:
   full one for the Toronto Transit Commission network are included;
 - **saves its settings** and the channel in use a few seconds after a
   change;
-- has a **calls list** of the calls heard and **saved** on the radio, with
-  details and playback, a **last heard** line, **talk time**, a talkgroup
-  **hold**, **priorities**, **alarm** alerts, an **instant replay**, a
-  decoding quality meter and colour in T mode, and plays one call at a time;
+- keeps the last 30 s received in every mode for **instant replay** (**P2**)
+  and a **call history** (**0**);
+- in T mode, has a **calls list** of the calls heard and **saved** on the
+  radio, a **last heard** line, **talk time**, a talkgroup **hold**,
+  **priorities**, **alarm** alerts and a decoding quality meter, and plays
+  one call at a time;
 - can stream the raw receiver audio over the programming cable (section 3);
 - builds with Docker (section 1), and its screens can be previewed on a
   computer (section 7).
 
-It is receive only in T and D modes.
+T mode is receive only. D mode is too, unless you build it with DMR
+transmit (section 11).
 
 ## Quick start
 
@@ -61,7 +65,7 @@ It is receive only in T and D modes.
    calibration unique to your radio, and is the only way back to the stock
    firmware.
 3. **Get the firmware**: download it from the
-   [releases](https://github.com/jkzh0u/OpenRTX/releases), or build it with
+   [releases](https://github.com/jkzh0u/Super62/releases), or build it with
    Docker (section 1). It is the same for everyone.
 4. **Write your channel list**: copy
    [`channels/example.h`](../scripts/c62/channels/example.h), put in your channels and
@@ -84,7 +88,7 @@ you change on the radio are kept across power off.
 
 The C62's keys have no ESC or Enter labels. This README uses OpenRTX's
 names for them. The [manual](https://jkzhou.ca/projects/c62/manual) shows each screen, and the
-menus can be [tried in the browser](https://jkzhou.ca/projects/c62/manual/try).
+menus are also on the website.
 
 | On the radio | Name here |
 |---|---|
@@ -106,12 +110,13 @@ On the main screen, in any mode:
 | **Red** (ESC) | FM: switch between VFO mode (a frequency) and memory mode (the channel list), FM channels only. T mode: search for the best signal, as long **0** |
 | Long **Red** | T mode: switch between VFO mode and memory mode, TETRA channels only |
 | **Up** / **Down** (round key) | VFO: step the frequency. Memory: next / previous channel of the same mode, round from the last to the first |
-| **0** to **9** | VFO: type a frequency, on the big line; it tunes after the 7th digit, **Enter** tunes early. Memory: type a channel number, see below. Both act when the key is let go |
+| **0** | FM, M17, D: the call history (section 10, Instant replay and call history). T: the calls list (below). In memory mode, after a first digit, it is a digit |
+| **1** to **9** | VFO: type a frequency, on the big line; it tunes after the 7th digit, **Enter** tunes early. Memory: type a channel number, see below. Both act when the key is let go |
 | Long **1** to **9** | VFO and memory: the side key shortcut of that number, without the side key, and nothing typed. Long **9** also unlocks the keypad |
 | Long **\*** | FM: fast copy, read the channel of a radio keyed next to this one (section 10) |
 | Long **0** | FM: scan the memory channels, or in VFO mode the band (section 10) |
 | **P1** | Torch (the white LED on top) on / off, on any screen, even with the display asleep |
-| **P2** | Instant replay of the last transmission received, FM or T; again while it plays, the one before; held, stop (section 10) |
+| **P2** | Instant replay of the last transmission received, in any mode; again while it plays, the one before; held, stop (section 10) |
 | Side key + number | Shortcut, see below |
 
 The keypad is lit while the screen is, and goes dark with it.
@@ -171,7 +176,7 @@ In D mode, on the main screen:
 |---|---|
 | **#** | Timeslot shown: both, TS1 only, TS2 only |
 | **\*** | Show only the colour code being heard, or any colour code again |
-| **0** | Recent calls. **Up** / **Down** to scroll, **ESC** or **0** to go back |
+| **0** | The call history (section 10) |
 
 The filters show in yellow in the top left while they hide calls.
 
@@ -194,14 +199,15 @@ for the best signal (as long **0**), **ESC** to go back:
 
 ## Prebuilt firmware
 
-The [releases](https://github.com/jkzh0u/OpenRTX/releases) of this fork
+The [releases](https://github.com/jkzh0u/Super62/releases) of this fork
 have the firmware ready to flash, downloadable without a GitHub account:
 `super62.bin` (`zephyr.bin` up to 0.1.0), `dsp_firmware.bin`, the channel
 list images of
 `channels/example.h` and `channels/ttc_tetra.h`, and their SHA-256 sums.
 Flash them as in section 2, or with the
 [flashing guide](https://jkzhou.ca/projects/c62/flashing). Your own channel
-list is built and flashed apart (section 6).
+list is built and flashed apart (section 6). The releases have no DMR
+voice or DMR transmit (section 11): for those, build the firmware yourself.
 
 Every push also builds the firmware in GitHub Actions (the "Build C62"
 workflow, with the Docker image below and the default options): the
@@ -215,14 +221,15 @@ You only need Docker and git. The image holds the toolchain (Zephyr SDK
 mounted into the container. ListenAI's `lisa` tool is not needed.
 
 The C62 builds against ListenAI's Zephyr 3.4 fork. `west` puts it, and the
-CSK6 modules, next to the OpenRTX checkout, so make a folder to hold both:
+CSK6 modules, next to the Super62 checkout, so make a folder to hold both:
 
 ```bash
 mkdir c62-ws && cd c62-ws
-git clone -b c62/tetra https://github.com/sp5wwp/OpenRTX.git
+git clone -b c62/channels https://github.com/jkzh0u/Super62.git
 
-# Build the image once (5-10 minutes, ~2 GB)
-docker build -t openrtx-c62 OpenRTX/scripts/c62
+# Build the image once (5-10 minutes, ~2 GB), and again after an update
+# that changes scripts/c62
+docker build -t openrtx-c62 Super62/scripts/c62
 
 # Build the firmware. The first run downloads the Zephyr fork (~1.5 min).
 docker run --rm -it --user "$(id -u):$(id -g)" \
@@ -233,9 +240,9 @@ The outputs are:
 
 | File | Flash at |
 |---|---|
-| `OpenRTX/build_c62/zephyr/zephyr.bin` | `0x000000` |
-| `OpenRTX/build_c62/zephyr/dsp_firmware.bin` (downloaded, hash-checked) | `0x100000` |
-| `OpenRTX/build_c62/zephyr/channels.bin`, with `-DC62_CHANNELS=` (section 6) | `0x2c0000` |
+| `Super62/build_c62/zephyr/zephyr.bin` | `0x000000` |
+| `Super62/build_c62/zephyr/dsp_firmware.bin` (downloaded, hash-checked) | `0x100000` |
+| `Super62/build_c62/zephyr/channels.bin`, with `-DC62_CHANNELS=` (section 6) | `0x2c0000` |
 
 Run the same `docker run` command after each code change. The build is
 incremental.
@@ -260,13 +267,18 @@ docker run --rm -it --user "$(id -u):$(id -g)" \
 | `C62_TETRA_ROAM` | `ON` | Move to the best TETRA cell as the radio moves, search when the signal is lost (section 5) |
 | `C62_TETRA_LOG` | `ON` | TETRA receive log over the UART, and the last lines kept in PSRAM (section 5, Receive log) |
 | `C62_TETRA_LOG_HISTORY` | `262144` | Bytes of log kept in PSRAM |
+| `C62_DMR` | `ON` | DMR receive mode "D" (section 11) |
+| `C62_DMR_VOICE` | `OFF` | Play DMR speech, with mbelib-neo. Left out of the releases: AMBE+2 is patented (section 11) |
+| `C62_DMR_TX` | `OFF` | DMR transmit: PTT in D mode calls a talkgroup, simplex. Add `C62_DMR_VOICE=ON`, or it sends silence (section 11) |
+| `C62_DMR_TX_SRC` | `37271` | With `C62_DMR_TX`: the radio ID sent until one is set in the menu |
+| `C62_DMR_TX_TG` | `37270` | With `C62_DMR_TX`: the talkgroup called until one is set in the menu |
 | `C62_CHANNELS` | empty | Also build the channel list image `channels.bin` from this list (section 6). The firmware itself holds no channels |
 | `C62_REMOTE` | `OFF` | Remote control over the programming cable, for automated tests (section 8). PTT does not work in these builds |
 | `C62_REG43_SWEEP` | `OFF` | Cycle `REG_43` through 7 test values in M17 RX |
 | `C62_REG43_SWEEP_MS` | `1400` | Recorded time per sweep value (one burst covers all 7 values) |
 
 CMake remembers options in `build_c62`. To drop one, pass it again with its
-default value or delete `OpenRTX/build_c62`.
+default value or delete `Super62/build_c62`.
 
 Notes:
 
@@ -297,8 +309,8 @@ again before each one. The commands, with your port in place of
 cskburn -s /dev/ttyUSB0 -C 6 -b 115200 -v --read 0x0:0x400000:backup.bin
 
 cskburn -s /dev/ttyUSB0 -C 6 -b 115200 -v --verify-all \
-    0x100000 OpenRTX/build_c62/zephyr/dsp_firmware.bin \
-    0x000000 OpenRTX/build_c62/zephyr/zephyr.bin
+    0x100000 Super62/build_c62/zephyr/dsp_firmware.bin \
+    0x000000 Super62/build_c62/zephyr/zephyr.bin
 
 # Your channel list, once and whenever it changes (section 6)
 cskburn -s /dev/ttyUSB0 -C 6 -b 115200 -v --verify-all 0x2c0000 channels.bin
@@ -334,7 +346,7 @@ emphasis, no DC filters and the wide `REG_43`. Then:
 
 ```bash
 pip install pyserial
-python3 OpenRTX/scripts/c62_bbdump.py -p /dev/ttyUSB0 -t 200 -o tetra
+python3 Super62/scripts/c62_bbdump.py -p /dev/ttyUSB0 -t 200 -o tetra
 ```
 
 A 115200-baud cable moves about 11.5 kB/s, and 48 kHz 16-bit audio is
@@ -674,7 +686,7 @@ the log is about 100 bytes a second at most.
 
 ```bash
 pip install pyserial
-python3 OpenRTX/scripts/c62_log.py -p /dev/ttyUSB0 -o ride.log
+python3 Super62/scripts/c62_log.py -p /dev/ttyUSB0 -o ride.log
 ```
 
 The script prints each line and appends it to the file, after the
@@ -787,7 +799,7 @@ A list is a text file, one entry per line. Start from
 [`channels/example.h`](../scripts/c62/channels/example.h):
 
 ```c
-CPS_CHANNEL("NOAA WX 1", 162550000, OPMODE_FM)
+CPS_CHANNEL("2m Simplex", 146550000, OPMODE_FM)
 CPS_CHANNEL("TETRA Site 1", 390012500, OPMODE_TETRA)
 ```
 
@@ -799,8 +811,8 @@ frequency, width and tones (section 10).
 Turn the list into an image and check it, with Python 3 and nothing else:
 
 ```bash
-python3 OpenRTX/scripts/chlist.py my_channels.h -o channels.bin
-python3 OpenRTX/scripts/chlist.py --show channels.bin
+python3 Super62/scripts/chlist.py my_channels.h -o channels.bin
+python3 Super62/scripts/chlist.py --show channels.bin
 ```
 
 The script stops with the line number of anything it cannot read. Then
@@ -812,7 +824,7 @@ cskburn -s /dev/ttyUSB0 -C 6 -b 115200 -v --verify-all 0x2c0000 channels.bin
 
 To flash it with the firmware, add `0x2c0000 channels.bin` to the firmware
 command. A build with `-DC62_CHANNELS=my_channels.h` (relative to the
-OpenRTX folder) also writes the image as `OpenRTX/build_c62/zephyr/
+Super62 folder) also writes the image as `Super62/build_c62/zephyr/
 channels.bin`.
 
 At power on the radio checks the image (a CRC over all of it) and prints
@@ -941,8 +953,8 @@ with the TETRA receive log: build with `-DC62_REMOTE=ON
 -DC62_BASEBAND_DUMP=ON -DC62_TETRA_LOG=OFF`.
 
 ```bash
-python3 OpenRTX/scripts/c62_remote.py -p /dev/ttyUSB0 ping "m t" "f 438275000" s
-python3 OpenRTX/scripts/c62_remote.py -p /dev/ttyUSB0 --watch 1000
+python3 Super62/scripts/c62_remote.py -p /dev/ttyUSB0 ping "m t" "f 438275000" s
+python3 Super62/scripts/c62_remote.py -p /dev/ttyUSB0 --watch 1000
 ```
 
 | Command | Effect |
@@ -1010,9 +1022,9 @@ approximation of the C62's receive filters.
    (Python with numpy and scipy):
 
    ```bash
-   python3 OpenRTX/scripts/c62_airspy_iq.py ttc.raw ttc_250k.wav \
+   python3 Super62/scripts/c62_airspy_iq.py ttc.raw ttc_250k.wav \
        --rate 3000000 --centre 423.0 --carrier 423.4875
-   python3 OpenRTX/scripts/c62_tetra_sim.py ttc_250k.wav ttc_c62.s16
+   python3 Super62/scripts/c62_tetra_sim.py ttc_250k.wav ttc_c62.s16
    ```
 
    `c62_airspy_iq.py` reads the rate itself from a WAV recording.
@@ -1038,9 +1050,9 @@ strong enough into a folder: the figures, the call trace, the clear speech
 of each timeslot as 8 kHz WAV files, and a summary table.
 
 ```bash
-python3 OpenRTX/scripts/c62_decode_capture.py ttc.raw decoded \
+python3 Super62/scripts/c62_decode_capture.py ttc.raw decoded \
     --rate 3000000 --centre 423.0 \
-    --channels OpenRTX/scripts/c62/channels/ttc_tetra.h
+    --channels Super62/scripts/c62/channels/ttc_tetra.h
 ```
 
 `c62_tetra_sim.py --esn0` adds noise to find where decoding fails. On
@@ -1073,8 +1085,8 @@ how far they stand above the noise) and can be faded to make the radio
 move:
 
 ```bash
-python3 OpenRTX/scripts/c62_replay.py ttc.raw work --rate 3000000 \
-    --centre 423.0 --channels OpenRTX/scripts/c62/channels/ttc_tetra.h \
+python3 Super62/scripts/c62_replay.py ttc.raw work --rate 3000000 \
+    --centre 423.0 --channels Super62/scripts/c62/channels/ttc_tetra.h \
     --start 423.4875 --fade 423.4875:20:80:-30
 ```
 
@@ -1093,7 +1105,7 @@ On the TTC recording of 2026-11-19 (Malvern, LA 30, and Finch, LA 28):
 
 ## 10. FM mode
 
-FM is the analog mode, for repeaters, simplex, weather radio and so on.
+FM is the analog mode, for repeaters, simplex, GMRS and so on.
 The main screen shows, from the top:
 
 - line 1, small: the channel width (12.5k or 25k), the tones (`TSQ 88.5`
@@ -1250,9 +1262,9 @@ microphone level while transmitting.
 
 Transmitting needs a licence for the band and frequency you use.
 
-### Instant replay
+### Instant replay and call history
 
-The radio keeps the last 30 s of what it received, FM and TETRA alike,
+The radio keeps the last 30 s of what it received, in every mode,
 split into transmissions where there was a pause of 0.7 s or more; the
 last 8 are kept, the oldest cut as the 30 s fill up. Bits under 0.25 s
 (a squelch tail) are not kept.
@@ -1261,7 +1273,23 @@ last 8 are kept, the oldest cut as the 30 s fill up. Bits under 0.25 s
 **P2** again while it plays goes to the one before; holding **P2** stops.
 An amber bar at the top says which one of how many (`Replay 2/3`) and how
 far into it. Anything received meanwhile stops the replay and is heard
-instead. FM is kept as heard; TETRA speech as decoded. The broadcast FM radio is not kept.
+instead. FM is kept as heard; TETRA, DMR and M17 speech as decoded (DMR
+only in builds with DMR voice). The broadcast FM radio is not kept.
+
+**0** on the main screen in FM, M17 and D opens the **call history**: the
+transmissions kept, newest first, each with its channel or frequency, and
+who talked in DMR (names from the channel list) or M17. It is lost at
+power off. T mode has its own calls list (section 5).
+
+| Key | In the list | On a call |
+|---|---|---|
+| **Up** / **Down** | Scroll | The newer / older call |
+| **\*** / **#** | The calls of another mode: FM, DMR, M17 | |
+| **Green** | Play it and show it | Play it again |
+| **Red** | Back (**0** too) | Back to the list |
+
+**Menu** > **Saved calls** opens the same lists from any mode, and TETRA's
+calls list, whose saved calls stay after power off.
 
 ### DTMF
 
@@ -1320,21 +1348,36 @@ Transmitting needs a licence for the band and frequency you use.
 
 ## 11. DMR mode
 
-D mode receives DMR (ETSI TS 102 361), the digital two-slot system of
-amateur repeaters and many business and public service networks. It
-shows who calls whom, on which timeslot and colour code; it does not play
-the voice. DMR speech is coded with AMBE+2, a proprietary codec that
-OpenRTX does not include, so the radio stays silent in D mode. Encrypted
-calls are marked as such. Receive only: PTT does nothing.
+D mode is DMR (ETSI TS 102 361), the digital two-slot system of amateur
+repeaters and many business and public service networks.
 
-Select it with a long **5** (or the side key + **5**) until the screen
-shows `D`, or put the frequency in the channel list:
+| | Release firmware | Your own build |
+|---|---|---|
+| Who calls whom, timeslot, colour code, names | Yes | Yes |
+| Voice | Silent | With `-DC62_DMR_VOICE=ON` |
+| Transmit | No | With `-DC62_DMR_TX=ON` (add `-DC62_DMR_VOICE=ON`, or it sends silence) |
+
+DMR speech is coded with AMBE+2, which is patented, so the releases
+leave out its decoder and encoder (mbelib-neo, see
+`lib/mbelib-neo/README.OpenRTX`). Build the firmware yourself (section 1)
+to hear and transmit DMR voice.
+
+### Listening
+
+Select D with a long **5** (or the side key + **5**), or put the
+frequency in the channel list:
 
 ```c
 CPS_CHANNEL("DMR Rptr", 443850000, OPMODE_DMR)
 ```
 
 For a repeater, use its **output** frequency, the one it transmits on.
+Talkgroups and radios show by name when the channel list names them:
+
+```c
+DMR_ID(3020, "Ontario")
+DMR_ID(3021234, "Bob")
+```
 
 The main screen:
 
@@ -1348,25 +1391,56 @@ The main screen:
   timeslot, colour code and `late` if the call was joined after its start,
   and the time talking. `Encrypted` in orange for a call with privacy on,
   `Emergency` in red for an emergency call. A finished call stays 3 s;
-- the meter: **VOL**, **SIG** and **DEC**, the decoding quality (green when
+- the meter: **SIG** and **DEC**, the decoding quality (green when
   clean, red when the symbols are hard to tell apart).
 
-A call shows as soon as voice is heard, as `Voice` and `unknown`, and is
-named within half a second from the link control in the voice: calls
-joined late are named too. **0** lists the recent calls with their
-talking radio, timeslot and age; the same talkgroup and radio again
-replace their entry.
+A call shows as soon as voice is heard and is named within half a second
+from the link control in the voice, so calls joined late are named too.
 
-**Menu** > **Settings** > **DMR** holds the filters that **#** and **\***
-set on the main screen:
+| Key | Does |
+|---|---|
+| **#** | Timeslot shown: both, TS1 only, TS2 only |
+| **\*** | Show only the colour code being heard, or any colour code again |
+| **0** | The call history (section 10) |
+
+The filters show in yellow in the top left while they hide calls, and are
+also in **Menu** > **Settings** > **DMR** as RX timeslot and RX colour
+code (any, or 0 to 15). They are saved with the other settings. A radio
+talking to another directly (simplex) has no timeslot and always shows.
+
+Trunked systems (Capacity Plus, Connect Plus, Tier III) move calls
+between frequencies: only the frequency tuned is received.
+
+### Transmitting (your own build)
+
+Build with `-DC62_DMR_TX=ON -DC62_DMR_VOICE=ON`. The radio then calls a
+talkgroup, radio to radio (simplex, direct mode), not through a
+repeater. It has been heard and decoded by a commercial DMR radio.
+
+Set it up in **Menu** > **Settings** > **DMR**:
 
 | Setting | Values |
 |---|---|
-| Timeslot | Both, TS1, TS2: calls on the other timeslot are not shown |
-| Colour code | Any, or 0 to 15: calls of other colour codes are not shown (several repeaters can share a frequency with different colour codes) |
+| TX colour code | 0 to 15, the same as the radios you call (usually 1) |
+| Talkgroup | The talkgroup called, typed with the number keys. Until set, `C62_DMR_TX_TG` (37270) |
+| Radio ID | Your DMR ID, typed with the number keys. Until set, `C62_DMR_TX_SRC` (37271): set your own |
+| Power | 1, 2.5 or 5 W |
+| Talk permit, Roger beep | Tones when you press and let go of PTT, as in FM (section 10) |
+| VOX, VOX delay | Transmit while you talk, as in FM |
 
-They are saved with the other settings. A transmission from a single
-radio (simplex) has no timeslot and is always shown.
+PTT transmits in D mode on the VFO or on a `DMR_CHANNEL` of the channel
+list; `CPS_CHANNEL` channels are receive only:
+
+```c
+DMR_CHANNEL("Simplex", 446100000, "")
+```
+
+A key as the third field (1 to 10 hex digits) makes the channel's calls
+encrypted, and decrypts calls received on it, with Enhanced Privacy (key
+ID 1). The radio transmits on any frequency you tune: staying within
+your licence is up to you.
+
+### Receive log
 
 The receive log (section 5, Receive log) gets a line for each DMR call
 and a signal line every 10 s, starting with `dmr`:
@@ -1378,9 +1452,4 @@ dmr TS1 call end TG 3020 from 3021234
 dmr signal -84 dBm, locked, symbol error 9%, bursts 1532 ok 4 bad
 ```
 
-DMR uses the same receive path as M17 and TETRA. The decoder was tested on
-simulated signals (unit test `DMR Receive Test`), not yet on a radio or a
-recording. `C62_DMR=OFF` builds the firmware without it. Trunked systems
-(Capacity Plus, Connect Plus, Tier III) move calls between frequencies:
-only the frequency tuned is received.
-
+`-DC62_DMR=OFF` builds the firmware without D mode.
