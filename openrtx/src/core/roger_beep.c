@@ -177,6 +177,119 @@ const char *rogerBeep_name(uint8_t style)
     return (style < ROGER_BEEP_STYLES) ? styles[style].name : styles[0].name;
 }
 
+/* rogerBeep_render(): the samples so far, written by the tone callback */
+static struct {
+    int16_t *out;
+    size_t max;
+    size_t n;
+    uint32_t phase;
+    uint16_t hz;
+    uint64_t us;      /* Time rendered so far: the samples follow it exactly */
+    uint16_t *frames; /* rogerBeep_frames(): one tone per 20 ms, else NULL */
+} render;
+
+static void renderTone(uint16_t hz)
+{
+    render.hz = hz;
+}
+
+/**
+ * Write the tone set last for a time, as the delays of the styles do.
+ */
+static void renderFor(uint32_t us)
+{
+    if (render.frames != NULL) {
+        /* The frames whose middle falls in this step take its tone */
+        uint64_t from = render.us;
+        render.us += us;
+        while (render.n < render.max) {
+            uint64_t mid = (uint64_t)render.n * 20000 + 10000;
+            if (mid < from || mid >= render.us)
+                break;
+            render.frames[render.n++] = render.hz;
+        }
+        return;
+    }
+    render.us += us;
+    size_t end = (size_t)(render.us * TALK_PERMIT_RATE / 1000000);
+    uint32_t inc = (uint32_t)(((uint64_t)render.hz << 32) / TALK_PERMIT_RATE);
+
+    while (render.n < end && render.n < render.max) {
+        render.out[render.n++] = (render.hz == 0) ? 0 :
+                                                    sine[render.phase >> 26];
+        render.phase += inc;
+    }
+}
+
+/** Walk through a style's tones with renderTone() and renderFor() */
+static void walk(uint8_t style)
+{
+    if (style == STYLE_SWEEP) {
+        for (uint16_t hz = 700; hz <= 2300; hz += 80) {
+            renderTone(hz);
+            renderFor(10000);
+        }
+    } else if (style == STYLE_MDC) {
+        uint32_t lfsr = 0x1d872b41u;
+        for (unsigned bit = 0; bit < 180; bit++) {
+            unsigned one;
+            if (bit < 24) {
+                one = bit & 1;
+            } else if (bit < 64) {
+                one = (0x07092a446full >> (63 - bit)) & 1;
+            } else {
+                one = lfsr & 1;
+                lfsr = (lfsr >> 1) ^ ((lfsr & 1) ? 0xa3000000u : 0);
+            }
+            renderTone(one ? 1200 : 1800);
+            renderFor(833);
+        }
+    } else {
+        for (size_t i = 0; i < styles[style].n; i++) {
+            renderTone(styles[style].steps[i].hz);
+            renderFor((uint32_t)styles[style].steps[i].ms * 1000);
+        }
+    }
+}
+
+size_t rogerBeep_frames(uint8_t style, uint16_t *hz, size_t max)
+{
+    if (style == 0 || style >= ROGER_BEEP_STYLES)
+        return 0;
+
+    render.frames = hz;
+    render.max = max;
+    render.n = 0;
+    render.hz = 0;
+    render.us = 0;
+    walk(style);
+    render.frames = NULL;
+    return render.n;
+}
+
+size_t rogerBeep_render(uint8_t style, int16_t *out, size_t max)
+{
+    if (style == 0 || style >= ROGER_BEEP_STYLES)
+        return 0;
+
+    render.frames = NULL;
+    render.out = out;
+    render.max = max;
+    render.n = 0;
+    render.phase = 0;
+    render.hz = 0;
+    render.us = 0;
+    walk(style);
+
+    /* Fade the last 2 ms: no click */
+    const size_t fade = TALK_PERMIT_RATE / 500;
+    for (size_t i = 0; i < fade && i < render.n; i++) {
+        size_t k = render.n - 1 - i;
+        out[k] = (int16_t)((int32_t)out[k] * (int32_t)i / (int32_t)fade);
+    }
+    return render.n;
+}
+
 void rogerBeep_play(uint8_t style, rogerBeepTone tone)
 {
     if (style == 0 || style >= ROGER_BEEP_STYLES)
