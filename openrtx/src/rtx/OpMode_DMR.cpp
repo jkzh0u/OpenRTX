@@ -319,7 +319,8 @@ static void onEvent(void *user, const struct dmrEvent *ev)
             if (!wanted)
                 break;
             if (!ev->u.voice.encrypted) {
-                dmrSpeech_burst(ev->u.voice.slot, ev->u.voice.bits);
+                dmrSpeech_burst(ev->u.voice.slot, ev->u.voice.bits,
+                                ev->u.voice.soft);
                 break;
             }
             /* Privacy scrambles the speech: played only decrypted, with
@@ -330,8 +331,9 @@ static void onEvent(void *user, const struct dmrEvent *ev)
             logPrivacy(ev, keyed);
             if (ev->u.voice.miKnown && (ev->u.voice.alg & 0x07) == 0x01
                 && keyed)
-                dmrSpeech_burstCrypt(ev->u.voice.slot, ev->u.voice.bits, key,
-                                     ev->u.voice.mi, ev->u.voice.pos);
+                dmrSpeech_burstCrypt(ev->u.voice.slot, ev->u.voice.bits,
+                                     ev->u.voice.soft, key, ev->u.voice.mi,
+                                     ev->u.voice.pos);
             break;
         }
         case DMR_EV_DATA:

@@ -62,12 +62,14 @@ void mbe_openrtxReset(void);
 static pthread_mutex_t queueMutex = PTHREAD_MUTEX_INITIALIZER;
 /* A frame, and how to decrypt it (Enhanced Privacy) if it is encrypted */
 struct frame {
-    dmrAmbeFrame f;
+    dmrAmbeSoftFrame f; /* With each bit's reliability */
     bool enc;
-    uint8_t idx; /* In the superframe, 0 to 17 */
+    uint8_t idx;        /* In the superframe, 0 to 17 */
     uint32_t mi;
 };
 static struct frame queue[QUEUE_FRAMES] LARGE;
+_Static_assert(sizeof(dmrSoftBit) == sizeof(mbe_soft_bit),
+               "dmrSoftBit is laid out as mbe_soft_bit");
 static uint8_t key[DMR_CRYPT_KEY_BYTES]; /* Of the encrypted frames queued */
 static unsigned queueHead;
 static unsigned queueCount;
@@ -165,17 +167,22 @@ static void decode(struct frame *fr, stream_sample_t *out)
 #ifdef __ZEPHYR__
     uint32_t start = k_cycle_get_32();
 #endif
+    /*
+     * Soft decisions: the FEC weighs each bit by how sure the demodulator
+     * was of it, and corrects more of a weak signal than hard decisions do
+     */
+    const mbe_soft_bit(*soft)[24] = (const mbe_soft_bit(*)[24])fr->f;
     int errs;
     if (fr->enc) {
         /* The FEC first, then the 49 bits decrypted, then the speech */
         memset(&result, 0, sizeof(result));
-        mbe_decodeAmbe3600x2450Frame(fr->f, ambeD, &result);
+        mbe_decodeAmbe3600x2450SoftFrame(soft, ambeD, &result);
         dmrCrypt_frame(key, fr->mi, fr->idx, ambeD);
         errs = mbe_processAmbe2450Dataf(aout, &result, ambeD, &curMp, &prevMp,
                                         &prevMpEnhanced);
     } else {
-        errs = mbe_processAmbe3600x2450Framef(aout, &result, fr->f, ambeD,
-                                              &curMp, &prevMp, &prevMpEnhanced);
+        errs = mbe_processAmbe3600x2450SoftFramef(
+            aout, &result, soft, ambeD, &curMp, &prevMp, &prevMpEnhanced);
     }
 #ifdef __ZEPHYR__
     uint32_t us = k_cyc_to_us_floor32(k_cycle_get_32() - start);
@@ -338,13 +345,14 @@ void dmrSpeech_stop(void)
     running = false;
 }
 
-void dmrSpeech_burst(uint8_t slot, const uint8_t *bits)
+void dmrSpeech_burst(uint8_t slot, const uint8_t *bits, const uint8_t *soft)
 {
-    dmrSpeech_burstCrypt(slot, bits, NULL, 0, 0);
+    dmrSpeech_burstCrypt(slot, bits, soft, NULL, 0, 0);
 }
 
 void dmrSpeech_burstCrypt(uint8_t slot, const uint8_t *bits,
-                          const uint8_t *cryptKey, uint32_t mi, uint8_t pos)
+                          const uint8_t *soft, const uint8_t *cryptKey,
+                          uint32_t mi, uint8_t pos)
 {
     if (!running)
         return;
@@ -362,8 +370,8 @@ void dmrSpeech_burstCrypt(uint8_t slot, const uint8_t *bits,
     followSlot = slot;
     followLast = now;
 
-    dmrAmbeFrame frames[DMR_VOICE_FRAMES];
-    dmrVoice_frames(bits, frames);
+    dmrAmbeSoftFrame frames[DMR_VOICE_FRAMES];
+    dmrVoice_softFrames(bits, soft, frames);
 
     pthread_mutex_lock(&queueMutex);
     if (cryptKey != NULL)
@@ -375,7 +383,7 @@ void dmrSpeech_burstCrypt(uint8_t slot, const uint8_t *bits,
             queueCount--;
         }
         struct frame *q = &queue[(queueHead + queueCount) % QUEUE_FRAMES];
-        memcpy(q->f, frames[i], sizeof(dmrAmbeFrame));
+        memcpy(q->f, frames[i], sizeof(dmrAmbeSoftFrame));
         q->enc = (cryptKey != NULL);
         q->idx = (uint8_t)(pos * DMR_VOICE_FRAMES + i);
         q->mi = mi;
@@ -410,17 +418,20 @@ void dmrSpeech_stop(void)
 {
 }
 
-void dmrSpeech_burst(uint8_t slot, const uint8_t *bits)
+void dmrSpeech_burst(uint8_t slot, const uint8_t *bits, const uint8_t *soft)
 {
     (void)slot;
     (void)bits;
+    (void)soft;
 }
 
 void dmrSpeech_burstCrypt(uint8_t slot, const uint8_t *bits,
-                          const uint8_t *cryptKey, uint32_t mi, uint8_t pos)
+                          const uint8_t *soft, const uint8_t *cryptKey,
+                          uint32_t mi, uint8_t pos)
 {
     (void)slot;
     (void)bits;
+    (void)soft;
     (void)cryptKey;
     (void)mi;
     (void)pos;

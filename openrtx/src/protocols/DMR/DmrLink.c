@@ -450,6 +450,7 @@ static void voiceEvent(struct dmrLink *l, const struct dmrBurst *b,
     ev.u.voice.colourCode = s->active ? s->call.colourCode : 0xff;
     ev.u.voice.encrypted = s->active && s->call.encrypted;
     ev.u.voice.bits = b->bits;
+    ev.u.voice.soft = b->soft;
     ev.u.voice.pos = s->pos;
     ev.u.voice.miKnown = s->miKnown && !s->miFresh;
     ev.u.voice.alg = s->alg;

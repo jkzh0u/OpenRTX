@@ -102,6 +102,7 @@ struct dmrEvent {
             uint8_t colourCode;  /**< Of the call, 0xff not known yet */
             bool encrypted;      /**< The call's privacy seen */
             const uint8_t *bits; /**< The burst, 264 bits, one per byte */
+            const uint8_t *soft; /**< Each bit's reliability (dmrBurst) */
             uint8_t pos;         /**< In the superframe: 0 (A) to 5 (F) */
             bool miKnown;        /**< alg, keyId and mi below are known */
             uint8_t alg;         /**< Encryption algorithm (PI header) */

@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: GPL-3.0-or-later
  */
 
+#include <algorithm>
 #include <catch2/catch_test_macros.hpp>
 #include <cmath>
 #include <cstdio>
@@ -12,6 +13,7 @@
 #include <random>
 #include <vector>
 #include "protocols/DMR/DmrCrypt.h"
+#include "protocols/DMR/DmrDemod.h"
 #include "protocols/DMR/DmrFec.h"
 #include "protocols/DMR/DmrLink.h"
 #include "protocols/DMR/DmrStatus.h"
@@ -688,6 +690,100 @@ TEST_CASE("DMR voice burst to AMBE+2 frames", "[dmr][voice]")
         for (int w = 0; w < 4; w++)
             for (int x = 0; x < 24; x++)
                 REQUIRE(frames[g][w][x] == 0);
+}
+
+TEST_CASE("DMR voice frames with each bit's reliability", "[dmr][voice]")
+{
+    std::mt19937 rng(5);
+    /* Each bit's place in the burst as its reliability, low byte then high
+     * byte, tells where it went */
+    uint8_t bits[DMR_BURST_BITS], lo[DMR_BURST_BITS], hi[DMR_BURST_BITS];
+    for (int i = 0; i < DMR_BURST_BITS; i++) {
+        bits[i] = (uint8_t)(rng() & 1);
+        lo[i] = (uint8_t)i;
+        hi[i] = (uint8_t)(i >> 8);
+    }
+
+    dmrAmbeFrame hard[DMR_VOICE_FRAMES];
+    dmrAmbeSoftFrame sf[DMR_VOICE_FRAMES], sfHi[DMR_VOICE_FRAMES],
+        sure[DMR_VOICE_FRAMES];
+    dmrVoice_frames(bits, hard);
+    dmrVoice_softFrames(bits, lo, sf);
+    dmrVoice_softFrames(bits, hi, sfHi);
+    dmrVoice_softFrames(bits, NULL, sure);
+
+    static const int used[4] = { 24, 23, 11, 14 };
+    for (int f = 0; f < DMR_VOICE_FRAMES; f++)
+        for (int w = 0; w < 4; w++)
+            for (int x = 0; x < 24; x++) {
+                if (x >= used[w]) {
+                    REQUIRE(sf[f][w][x].bit == 0);
+                    continue;
+                }
+                REQUIRE(sf[f][w][x].bit == hard[f][w][x]);
+                int at = sf[f][w][x].reliability
+                       | (sfHi[f][w][x].reliability << 8);
+                REQUIRE(bits[at] == hard[f][w][x]);
+                REQUIRE((at < 108 || at >= 156)); /* Not the sync */
+                REQUIRE(sure[f][w][x].reliability == 255);
+            }
+}
+
+TEST_CASE("DMR demodulator: reliability of each bit", "[dmr][demod]")
+{
+    /* Clean symbols are all sure; noise makes some of them guesses */
+    struct dmrTxCall call = { true, 37270, 37271 };
+    for (double noise : { 0.0, 1500.0 }) {
+        struct dmrMod mod;
+        dmrMod_init(&mod, 6000.0f);
+        std::vector<int16_t> samples;
+        int16_t period[DMR_MOD_PERIOD_SAMPLES];
+        uint8_t b[DMR_BURST_BITS], speech[216];
+        dmrTx_silence(speech);
+        for (int i = 0; i < 3; i++) {
+            dmrTx_lcBurst(b, 1, DMR_DT_VOICE_LC_HEADER, &call);
+            dmrMod_period(&mod, b, period);
+            samples.insert(samples.end(), period,
+                           period + DMR_MOD_PERIOD_SAMPLES);
+        }
+        for (unsigned n = 0; n < 6; n++) {
+            dmrTx_voiceBurst(b, 1, n, &call, speech);
+            dmrMod_period(&mod, b, period);
+            samples.insert(samples.end(), period,
+                           period + DMR_MOD_PERIOD_SAMPLES);
+        }
+        std::mt19937 rng(9);
+        std::normal_distribution<double> gauss(0.0, noise > 0 ? noise : 1);
+        if (noise > 0)
+            for (auto &s : samples)
+                s = (int16_t)std::max(-32768.0,
+                                      std::min(32767.0, s + gauss(rng)));
+
+        static struct dmrDemod d;
+        struct Seen {
+            unsigned bursts = 0, weak = 0, minSure = 255;
+        } seen;
+        dmrDemod_init(
+            &d,
+            [](void *u, const dmrBurst *bu) {
+                Seen *s = static_cast<Seen *>(u);
+                s->bursts++;
+                for (int i = 0; i < DMR_BURST_BITS; i++) {
+                    if (bu->soft[i] < 100)
+                        s->weak++;
+                    if (bu->soft[i] < s->minSure)
+                        s->minSure = bu->soft[i];
+                }
+            },
+            &seen);
+        dmrDemod_process(&d, samples.data(), (unsigned)samples.size());
+
+        REQUIRE(seen.bursts >= 8);
+        if (noise == 0)
+            REQUIRE(seen.minSure >= 150);
+        else
+            REQUIRE(seen.weak > 0);
+    }
 }
 
 TEST_CASE("DMR speech packed into a voice burst comes back out", "[dmr][voice]")

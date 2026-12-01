@@ -53,6 +53,9 @@ enum dmrSync {
 
 struct dmrBurst {
     uint8_t bits[DMR_BURST_BITS]; /**< One bit per byte */
+    uint8_t soft[DMR_BURST_BITS]; /**< Each bit's reliability: 0 a guess,
+                                       255 sure (distance of its symbol
+                                       from the decision threshold) */
     uint8_t cach[DMR_CACH_BITS];  /**< Before the burst (base station) */
     enum dmrSync sync;            /**< Sync family found, or none */
     bool voice;      /**< Voice sync (else data), polarity applied */
@@ -97,6 +100,7 @@ struct dmrDemod {
     float level, dc;
 
     bool inverted;
+    struct dmrBurst burst; /**< The one being handed over (off the stack) */
     dmrDemodBurstFn onBurst;
     void *user;
 };

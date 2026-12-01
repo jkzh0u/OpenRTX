@@ -190,15 +190,28 @@ static void takeSync(struct dmrDemod *d, uint32_t at, int f,
 }
 
 /** Slice the burst whose sync field ends at d->syncAt, and hand it over */
+/*
+ * Reliability of a bit from its distance to the decision threshold, as a
+ * fraction of the outer level: an ideal symbol is at least 1/3 from each
+ * threshold, given 216 of 255
+ */
+#define SOFT_SCALE 648.0f
+
+static uint8_t reliability(float distance)
+{
+    float r = distance * SOFT_SCALE;
+    return (r >= 255.0f) ? 255 : (uint8_t)r;
+}
+
 static void emitBurst(struct dmrDemod *d)
 {
-    struct dmrBurst b;
+    struct dmrBurst *b = &d->burst;
     float inv = d->inverted ? -1.0f : 1.0f;
     float err = 0;
 
-    memset(&b, 0, sizeof(b));
     if (d->level <= 0)
         return;
+    memset(b, 0, sizeof(*b));
 
     for (int k = -CACH_SYMBOLS; k < BURST_SYMBOLS; k++) {
         uint32_t i = d->syncAt + (uint32_t)((k - SYNC_LAST) * SPS);
@@ -208,26 +221,28 @@ static void emitBurst(struct dmrDemod *d)
         float ideal = (outer ? 1.0f : 1.0f / 3.0f) * (sign ? -1.0f : 1.0f);
 
         if (k < 0) {
-            b.cach[2 * (k + CACH_SYMBOLS)] = sign;
-            b.cach[2 * (k + CACH_SYMBOLS) + 1] = outer;
+            b->cach[2 * (k + CACH_SYMBOLS)] = sign;
+            b->cach[2 * (k + CACH_SYMBOLS) + 1] = outer;
         } else {
-            b.bits[2 * k] = sign;
-            b.bits[2 * k + 1] = outer;
+            b->bits[2 * k] = sign;
+            b->bits[2 * k + 1] = outer;
+            b->soft[2 * k] = reliability(fabsf(v));
+            b->soft[2 * k + 1] = reliability(fabsf(fabsf(v) - 2.0f / 3.0f));
             err += (v - ideal) * (v - ideal);
         }
     }
 
-    b.sync = d->syncFound ? d->family : DMR_SYNC_NONE;
-    b.voice = d->syncFound && ((d->syncSign > 0) != d->inverted);
-    b.cachValid = (d->family == DMR_SYNC_BS);
-    b.syncScore = d->syncFound ? d->syncScore : 0;
-    b.level = d->level;
-    b.dc = d->dc;
-    b.error = sqrtf(err / BURST_SYMBOLS);
-    b.index = d->bursts++;
+    b->sync = d->syncFound ? d->family : DMR_SYNC_NONE;
+    b->voice = d->syncFound && ((d->syncSign > 0) != d->inverted);
+    b->cachValid = (d->family == DMR_SYNC_BS);
+    b->syncScore = d->syncFound ? d->syncScore : 0;
+    b->level = d->level;
+    b->dc = d->dc;
+    b->error = sqrtf(err / BURST_SYMBOLS);
+    b->index = d->bursts++;
 
     if (d->onBurst != NULL)
-        d->onBurst(d->user, &b);
+        d->onBurst(d->user, b);
 }
 
 void dmrDemod_init(struct dmrDemod *d, dmrDemodBurstFn onBurst, void *user)

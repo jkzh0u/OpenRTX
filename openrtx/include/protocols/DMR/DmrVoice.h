@@ -30,6 +30,18 @@ extern "C" {
 typedef char dmrAmbeFrame[4][24];
 
 /**
+ * A received bit and how sure it is: 0 a guess, 255 sure. Laid out as
+ * mbelib-neo's mbe_soft_bit.
+ */
+typedef struct {
+    uint8_t bit;
+    uint8_t reliability;
+} dmrSoftBit;
+
+/** An AMBE+2 frame as dmrAmbeFrame, with each bit's reliability */
+typedef dmrSoftBit dmrAmbeSoftFrame[4][24];
+
+/**
  * The AMBE+2 frames of a voice burst.
  *
  * @param bits: the burst, 264 bits, one bit per byte, polarity applied.
@@ -37,6 +49,17 @@ typedef char dmrAmbeFrame[4][24];
  */
 void dmrVoice_frames(const uint8_t *bits,
                      dmrAmbeFrame frames[DMR_VOICE_FRAMES]);
+
+/**
+ * The AMBE+2 frames of a voice burst with each bit's reliability, for
+ * soft-decision decoding.
+ *
+ * @param bits: the burst, 264 bits, one bit per byte, polarity applied.
+ * @param soft: each bit's reliability (struct dmrBurst); NULL for all sure.
+ * @param frames: the three frames; the unused places are 0.
+ */
+void dmrVoice_softFrames(const uint8_t *bits, const uint8_t *soft,
+                         dmrAmbeSoftFrame frames[DMR_VOICE_FRAMES]);
 
 /**
  * The speech of a voice burst from its three AMBE+2 frames, interleaved:

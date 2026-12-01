@@ -36,8 +36,10 @@ void dmrSpeech_stop(void);
  *
  * @param slot: timeslot 1 or 2, 0 for a single transmitter.
  * @param bits: the burst, 264 bits, one bit per byte, polarity applied.
+ * @param soft: each bit's reliability (struct dmrBurst), for soft-decision
+ * decoding; NULL for hard decisions.
  */
-void dmrSpeech_burst(uint8_t slot, const uint8_t *bits);
+void dmrSpeech_burst(uint8_t slot, const uint8_t *bits, const uint8_t *soft);
 
 /**
  * A voice burst received, encrypted with Enhanced Privacy (DmrCrypt.h):
@@ -45,12 +47,14 @@ void dmrSpeech_burst(uint8_t slot, const uint8_t *bits);
  *
  * @param slot: timeslot 1 or 2, 0 for a single transmitter.
  * @param bits: the burst, 264 bits, one bit per byte, polarity applied.
+ * @param soft: each bit's reliability, or NULL (as dmrSpeech_burst()).
  * @param key: the 40-bit key; NULL for a clear burst (as dmrSpeech_burst()).
  * @param mi: the superframe's MI.
  * @param pos: the burst in the superframe, 0 (A) to 5 (F).
  */
-void dmrSpeech_burstCrypt(uint8_t slot, const uint8_t *bits, const uint8_t *key,
-                          uint32_t mi, uint8_t pos);
+void dmrSpeech_burstCrypt(uint8_t slot, const uint8_t *bits,
+                          const uint8_t *soft, const uint8_t *key, uint32_t mi,
+                          uint8_t pos);
 
 /**
  * Sound the emergency alarm on the speaker: a siren for three seconds, over
