@@ -12,12 +12,18 @@
 #define ID_SIZE 12
 #define LA_SIZE 8
 #define RANGE_SIZE 20
+#define DMR_HEADER_SIZE 20
+#define DMR_VERSION 2
+#define DMR_SIZE 8
+#define DMR_KEY_SIZE 8
 
 /* The image in use, NULL if none */
 static const uint8_t *img;
 static uint32_t strOffset;
 static uint16_t nChannels, nFilters, nIds, nLas, nRanges;
 static uint32_t channelsAt, filtersAt, idsAt, lasAt, rangesAt;
+static const uint8_t *dmrImg; /* The DMR contacts extension, NULL if none */
+static uint16_t nDmr, nDmrKeys;
 
 static uint16_t rd16(const uint8_t *p)
 {
@@ -76,6 +82,40 @@ static bool formatOk(const char *f)
     }
 
     return conversions == 1;
+}
+
+/**
+ * Use the DMR contacts extension after the image, if a valid one is there.
+ *
+ * @param ext: where it would start.
+ * @param room: bytes readable from ext.
+ */
+static void openDmr(const uint8_t *ext, size_t room)
+{
+    dmrImg = NULL;
+    nDmr = nDmrKeys = 0;
+    if (room < DMR_HEADER_SIZE || memcmp(ext, "DMRC", 4) != 0
+        || rd16(ext + 4) != DMR_VERSION)
+        return;
+
+    uint16_t n = rd16(ext + 6);
+    uint16_t nk = rd16(ext + 16);
+    uint32_t size = rd32(ext + 8);
+    uint32_t strAt = DMR_HEADER_SIZE + (uint32_t)n * DMR_SIZE
+                   + (uint32_t)nk * DMR_KEY_SIZE;
+    if (size > room || strAt >= size || ext[size - 1] != '\0')
+        return;
+    if (chlist_crc32(ext + DMR_HEADER_SIZE, size - DMR_HEADER_SIZE)
+        != rd32(ext + 12))
+        return;
+    for (unsigned i = 0; i < n; i++) {
+        if (!strOk(strAt, size, rd32(ext + DMR_HEADER_SIZE + i * DMR_SIZE + 4)))
+            return;
+    }
+
+    dmrImg = ext;
+    nDmr = n;
+    nDmrKeys = nk;
 }
 
 int chlist_open(const void *image, size_t maxSize)
@@ -146,6 +186,10 @@ int chlist_open(const void *image, size_t maxSize)
     strOffset = strAt;
     img = p;
 
+    uint32_t extAt = (size + 3u) & ~3u;
+    if (extAt < maxSize)
+        openDmr(p + extAt, maxSize - extAt);
+
     return 0;
 }
 
@@ -153,6 +197,8 @@ void chlist_close(void)
 {
     img = NULL;
     nChannels = nFilters = nIds = nLas = nRanges = 0;
+    dmrImg = NULL;
+    nDmr = nDmrKeys = 0;
 }
 
 bool chlist_valid(void)
@@ -255,4 +301,35 @@ bool chlist_range(size_t i, struct chlistRange *out)
     out->base = rd32(r + 12);
     out->filters = rd32(r + 16);
     return true;
+}
+
+size_t chlist_dmrCount(void)
+{
+    return nDmr;
+}
+
+bool chlist_dmrKey(size_t channel, uint8_t key[5], uint8_t *keyId)
+{
+    const uint8_t *keys = dmrImg + DMR_HEADER_SIZE + (uint32_t)nDmr * DMR_SIZE;
+    for (unsigned i = 0; i < nDmrKeys; i++) {
+        const uint8_t *r = keys + i * DMR_KEY_SIZE;
+        if (rd16(r) == channel) {
+            *keyId = r[2];
+            memcpy(key, r + 3, 5);
+            return true;
+        }
+    }
+    return false;
+}
+
+const char *chlist_dmrName(uint32_t id)
+{
+    uint32_t strAt = DMR_HEADER_SIZE + (uint32_t)nDmr * DMR_SIZE
+                   + (uint32_t)nDmrKeys * DMR_KEY_SIZE;
+    for (unsigned i = 0; i < nDmr; i++) {
+        const uint8_t *r = dmrImg + DMR_HEADER_SIZE + i * DMR_SIZE;
+        if ((rd32(r) & 0xffffff) == (id & 0xffffff))
+            return (const char *)dmrImg + strAt + rd32(r + 4);
+    }
+    return NULL;
 }

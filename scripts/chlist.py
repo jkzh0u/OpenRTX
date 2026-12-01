@@ -10,7 +10,8 @@ A channel list is a text file of entries, the format of
 platform/drivers/CPS/cps_io_builtin.c and
 openrtx/include/protocols/TETRA/TetraIds.h:
 
-    CPS_CHANNEL("Name", frequency_hz, OPMODE_FM | OPMODE_M17 | OPMODE_TETRA)
+    CPS_CHANNEL("Name", frequency_hz, OPMODE_FM | OPMODE_M17 | OPMODE_TETRA
+                                      | OPMODE_DMR)
     FM_CHANNEL("Name", rx_hz, tx_hz, width_hz, rx_tone, tx_tone)
     TETRA_FILTER(ID, "Name")
     TETRA_ID(ssi, "Name", TF(ID) | TF(OTHER))      # or 0, TF_EVERY; also
@@ -18,6 +19,8 @@ openrtx/include/protocols/TETRA/TetraIds.h:
                                                    # TF_PRIORITY(n)
     TETRA_LA(la, "Name")
     TETRA_ID_RANGE(first, last, "Run %u", base, TF(ID))
+    DMR_ID(id, "Name")                             # a DMR contact
+    DMR_CHANNEL("Name", frequency_hz, "key")       # "" for no key
 
 with C comments. CPS_CHANNEL channels are receive only, 25 kHz, without
 tones. FM_CHANNEL is an FM channel with all its settings: tx_hz the
@@ -26,7 +29,12 @@ tones: CTCSS in tenths of Hz (885 for 88.5 Hz), a DCS code as D023N
 (normal) or D023I (inverted), or 0 for none.
 TF_PRIORITY(n), n from 1 (lowest) to 15, gives a
 talkgroup's calls priority over others; alarm talkgroups have 15 unless
-given another. The image (openrtx/include/core/chlist.h) is flashed apart
+given another. DMR_ID names a DMR radio ID or talkgroup: the DMR screens
+show the name in place of the number. DMR_CHANNEL is a simplex DMR channel
+that transmits; with a key (1 to 10 hex digits, fewer taken as the low
+digits: "12345678" is 0012345678), its calls are encrypted and decrypted
+with Motorola's Enhanced Privacy (RC4, key ID 1). The image
+(openrtx/include/core/chlist.h) is flashed apart
 from the firmware, so one firmware serves everyone:
 
     python3 scripts/chlist.py my_channels.h -o channels.bin
@@ -44,7 +52,8 @@ VERSION = 2
 READ_VERSIONS = (1, 2)  # 1: no priorities
 HEADER_SIZE = 32
 MAX_FILTERS = 30
-OPMODES = {"OPMODE_FM": 1, "OPMODE_M17": 3, "OPMODE_TETRA": 4}
+OPMODES = {"OPMODE_FM": 1, "OPMODE_DMR": 2, "OPMODE_M17": 3,
+           "OPMODE_TETRA": 4}
 MODE_NAMES = {v: k[7:] for k, v in OPMODES.items()}
 BW_12_5 = 0
 BW_25 = 1
@@ -76,7 +85,12 @@ MAX_PRIORITY = 15
 SSI_MASK = 0xFFFFFF  # SSIs are 24-bit: priority in bits 24-31
 TF_EVERY = 0x7FFFFFFE
 MACROS = ("CPS_CHANNEL", "FM_CHANNEL", "TETRA_FILTER", "TETRA_ID",
-          "TETRA_LA", "TETRA_ID_RANGE")
+          "TETRA_LA", "TETRA_ID_RANGE", "DMR_ID", "DMR_CHANNEL")
+# DMR contacts: an extension after the image (core/chlist.h)
+DMR_MAGIC = b"DMRC"
+DMR_VERSION = 2
+DMR_HEADER_SIZE = 20
+DMR_KEY_ID = 1
 FORMAT_RE = re.compile(r"%(%|[0-]*\d{0,2}u|.?)")
 
 
@@ -260,7 +274,8 @@ def ssi(arg, line):
 
 
 def parse(text):
-    channels, filters, ids, las, ranges = [], {}, [], [], []
+    channels, filters, ids, las, ranges, dmr = [], {}, [], [], [], {}
+    keys = []  # (channel index, key bytes)
     filter_names = []
     items = list(entries(text))
 
@@ -280,7 +295,8 @@ def parse(text):
 
     for line, name, args in items:
         want = {"CPS_CHANNEL": 3, "FM_CHANNEL": 6, "TETRA_FILTER": 2,
-                "TETRA_ID": 3, "TETRA_LA": 2, "TETRA_ID_RANGE": 5}[name]
+                "TETRA_ID": 3, "TETRA_LA": 2, "TETRA_ID_RANGE": 5,
+                "DMR_ID": 2, "DMR_CHANNEL": 3}[name]
         if len(args) != want:
             raise ListError(f"line {line}: {name} takes {want} arguments")
         if name == "CPS_CHANNEL":
@@ -329,12 +345,53 @@ def parse(text):
             v = number(args[4], line, filters)
             ranges.append((ssi(args[0], line), ssi(args[1], line), fmt,
                            number(args[3], line), v & 0xFFFFFFFF, v >> 32))
+        elif name == "DMR_CHANNEL":
+            freq = number(args[1], line)
+            if not 1 <= freq < 1 << 32:
+                raise ListError(f"line {line}: bad frequency {args[1]}")
+            key = string(args[2], line).decode()
+            if key:
+                if not re.fullmatch(r"[0-9A-Fa-f]{1,10}", key):
+                    raise ListError(f"line {line}: key {key!r}: 1 to 10 hex "
+                                    "digits")
+                keys.append((len(channels), int(key, 16).to_bytes(5, "big")))
+            channels.append((freq, freq, string(args[0], line),
+                             OPMODES["OPMODE_DMR"], BW_12_5, 0, 0, 0, 0))
+        elif name == "DMR_ID":
+            ident = number(args[0], line)
+            if not 1 <= ident < 1 << 24:
+                raise ListError(f"line {line}: DMR ID {args[0]}: 1 to "
+                                f"16777215")
+            if ident in dmr:
+                raise ListError(f"line {line}: DMR ID {ident} twice")
+            dmr[ident] = string(args[1], line)
 
-    return channels, filter_names, ids, las, ranges
+    return channels, filter_names, ids, las, ranges, (dmr, keys)
+
+
+def build_dmr(dmr, keys):
+    """The DMR contacts and keys extension; empty without either."""
+    if not dmr and not keys:
+        return b""
+    strings, offsets, body = bytearray(), {}, bytearray()
+    for ident in sorted(dmr):
+        name = dmr[ident]
+        if name not in offsets:
+            offsets[name] = len(strings)
+            strings.extend(name + b"\0")
+        body += struct.pack("<II", ident, offsets[name])
+    for channel, key in keys:
+        body += struct.pack("<HB5s", channel, DMR_KEY_ID, key)
+    if not strings:
+        strings += b"\0"
+    rest = bytes(body) + bytes(strings)
+    return struct.pack("<4sHHIIHH", DMR_MAGIC, DMR_VERSION, len(dmr),
+                       DMR_HEADER_SIZE + len(rest),
+                       zlib.crc32(rest) & 0xFFFFFFFF, len(keys), 0) + rest
 
 
 def build(lists):
-    channels, filter_names, ids, las, ranges = lists
+    channels, filter_names, ids, las, ranges, (dmr, keys) = lists
     strings, offsets = bytearray(), {}
 
     def ref(s):
@@ -366,7 +423,11 @@ def build(lists):
                          zlib.crc32(rest) & 0xFFFFFFFF, len(channels),
                          len(filter_names), len(ids), len(las), len(ranges),
                          0, str_at)
-    return header + rest
+    image = header + rest
+    ext = build_dmr(dmr, keys)
+    if ext:
+        image += b"\0" * (-len(image) % 4) + ext
+    return image
 
 
 def show(data):
@@ -438,6 +499,27 @@ def show(data):
         at += 20
         print(f"  {first & SSI_MASK}-{last} {s(fmt)!r} - {base}  "
               f"{masks(mask, first >> 24)}")
+
+    ext = size + (-size % 4)
+    if data[ext:ext + 4] == DMR_MAGIC:
+        _, ver, n, esize, ecrc, nk, _ = struct.unpack_from("<4sHHIIHH", data,
+                                                           ext)
+        if ver != DMR_VERSION or zlib.crc32(
+                data[ext + DMR_HEADER_SIZE:ext + esize]) & 0xFFFFFFFF != ecrc:
+            print("  DMR contacts: damaged, not used")
+            return
+        names = ext + DMR_HEADER_SIZE + 8 * n + 8 * nk
+        for i in range(nk):
+            channel, kid, key = struct.unpack_from(
+                "<HB5s", data, ext + DMR_HEADER_SIZE + 8 * n + 8 * i)
+            print(f"  channel {channel + 1}: Enhanced Privacy key "
+                  f"{key.hex().upper()}, key ID {kid}")
+        print(f"  DMR contacts: {n}")
+        for i in range(n):
+            ident, ref = struct.unpack_from("<II", data,
+                                            ext + DMR_HEADER_SIZE + 8 * i)
+            end = data.index(b"\0", names + ref)
+            print(f"  {ident & SSI_MASK:>9} {data[names + ref:end].decode()}")
 
 
 def main():

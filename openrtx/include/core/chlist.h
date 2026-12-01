@@ -50,6 +50,24 @@ extern "C" {
  *       mask
  *   then the strings, each ending with a NUL; names are offsets into them.
  *
+ * DMR contacts, the names of DMR IDs and talkgroups, and the privacy keys of
+ * DMR channels follow the image in an extension of their own, so that
+ * firmware without them reads the image as before (it stops at the image
+ * size). At the image size rounded up to 4:
+ *
+ *   extension header, 20 bytes:
+ *     0  magic "DMRC"
+ *     4  u16 version (2), u16 contacts
+ *     8  u32 extension size, header included
+ *    12  u32 CRC-32 (IEEE) of the bytes after the extension header
+ *    16  u16 keys, u16 reserved (0)
+ *   then the contacts, 8 bytes each, by ID: u32 ID (bits 0-23), u32 name
+ *   then the keys, 8 bytes each: u16 channel (index, 0 the first), u8 key
+ *     ID, 5 bytes of key (DMR Enhanced Privacy, protocols/DMR/DmrCrypt.h)
+ *   then their strings, each ending with a NUL; names are offsets into them.
+ *
+ * A damaged or missing extension leaves the image in use, without contacts.
+ *
  * Filter masks: bit n for filter n, bit 0 for an alarm talkgroup, bit 31
  * unused. Priorities: 0 none, 1 (lowest) to 15. A range's
  * name format has exactly one %u (with optional flags and width), given
@@ -138,6 +156,27 @@ const char *chlist_filterName(size_t i); /**< i = 0 is filter 1 */
 bool chlist_id(size_t i, struct chlistId *out);
 bool chlist_la(size_t i, struct chlistLa *out);
 bool chlist_range(size_t i, struct chlistRange *out);
+
+/** @return the number of DMR contacts. */
+size_t chlist_dmrCount(void);
+
+/**
+ * The privacy key of a DMR channel.
+ *
+ * @param channel: the channel's index, 0 the first.
+ * @param key: destination, 5 bytes.
+ * @param keyId: destination, the key's ID sent in the PI header.
+ * @return false if the channel has no key.
+ */
+bool chlist_dmrKey(size_t channel, uint8_t key[5], uint8_t *keyId);
+
+/**
+ * The name of a DMR ID or talkgroup.
+ *
+ * @param id: the ID, 24 bits.
+ * @return its name, NULL if it has none.
+ */
+const char *chlist_dmrName(uint32_t id);
 
 /**
  * CRC-32 (IEEE 802.3, as zlib's crc32()).
