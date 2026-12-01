@@ -21,6 +21,7 @@ openrtx/include/protocols/TETRA/TetraIds.h:
     TETRA_ID_RANGE(first, last, "Run %u", base, TF(ID))
     DMR_ID(id, "Name")                             # a DMR contact
     DMR_CHANNEL("Name", frequency_hz, "key")       # "" for no key
+    NXDN_CHANNEL("Name", frequency_hz)             # skipped, see below
 
 with C comments. CPS_CHANNEL channels are receive only, 25 kHz, without
 tones. FM_CHANNEL is an FM channel with all its settings: tx_hz the
@@ -33,7 +34,9 @@ given another. DMR_ID names a DMR radio ID or talkgroup: the DMR screens
 show the name in place of the number. DMR_CHANNEL is a simplex DMR channel
 that transmits; with a key (1 to 10 hex digits, fewer taken as the low
 digits: "12345678" is 0012345678), its calls are encrypted and decrypted
-with Motorola's Enhanced Privacy (RC4, key ID 1). The image
+with Motorola's Enhanced Privacy (RC4, key ID 1). NXDN_CHANNEL entries
+are skipped with a warning: this firmware has no NXDN mode, and one list
+can serve a build that has. The image
 (openrtx/include/core/chlist.h) is flashed apart
 from the firmware, so one firmware serves everyone:
 
@@ -85,7 +88,8 @@ MAX_PRIORITY = 15
 SSI_MASK = 0xFFFFFF  # SSIs are 24-bit: priority in bits 24-31
 TF_EVERY = 0x7FFFFFFE
 MACROS = ("CPS_CHANNEL", "FM_CHANNEL", "TETRA_FILTER", "TETRA_ID",
-          "TETRA_LA", "TETRA_ID_RANGE", "DMR_ID", "DMR_CHANNEL")
+          "TETRA_LA", "TETRA_ID_RANGE", "DMR_ID", "DMR_CHANNEL",
+          "NXDN_CHANNEL")
 # DMR contacts: an extension after the image (core/chlist.h)
 DMR_MAGIC = b"DMRC"
 DMR_VERSION = 2
@@ -293,7 +297,15 @@ def parse(text):
     if len(filters) > MAX_FILTERS:
         raise ListError(f"{len(filters)} filters: at most {MAX_FILTERS}")
 
+    nxdn = 0
     for line, name, args in items:
+        if name == "NXDN_CHANNEL":
+            # No NXDN mode in this firmware: leave the channel out
+            if len(args) != 2:
+                raise ListError(f"line {line}: NXDN_CHANNEL takes 2 "
+                                "arguments")
+            nxdn += 1
+            continue
         want = {"CPS_CHANNEL": 3, "FM_CHANNEL": 6, "TETRA_FILTER": 2,
                 "TETRA_ID": 3, "TETRA_LA": 2, "TETRA_ID_RANGE": 5,
                 "DMR_ID": 2, "DMR_CHANNEL": 3}[name]
@@ -366,6 +378,9 @@ def parse(text):
                 raise ListError(f"line {line}: DMR ID {ident} twice")
             dmr[ident] = string(args[1], line)
 
+    if nxdn:
+        print(f"chlist: {nxdn} NXDN_CHANNEL entries skipped: no NXDN mode "
+              "in this firmware", file=sys.stderr)
     return channels, filter_names, ids, las, ranges, (dmr, keys)
 
 
