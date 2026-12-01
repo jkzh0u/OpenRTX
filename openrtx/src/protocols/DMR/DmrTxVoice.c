@@ -1,0 +1,578 @@
+/*
+ * SPDX-FileCopyrightText: Copyright 2020-2026 OpenRTX Contributors
+ *
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ */
+
+#include "protocols/DMR/DmrTxVoice.h"
+
+#ifdef CONFIG_DMR_TX_VOICE
+
+#include <math.h>
+#include <pthread.h>
+#include <string.h>
+#include <mbelib-neo/mbelib.h>
+#include "core/audio_path.h"
+#include "core/audio_stream.h"
+#include "core/roger_beep.h"
+#include "hwconfig.h" /* CONFIG_DMR_SECTION */
+#include "protocols/DMR/DmrCrypt.h"
+#include "protocols/DMR/DmrTx.h"
+#include "protocols/DMR/DmrVoice.h"
+#ifdef __ZEPHYR__
+#include <zephyr/kernel.h>
+#endif
+
+#ifndef M_PI
+#define M_PI 3.14159265358979323846 /* Hidden by Zephyr's _ANSI_SOURCE */
+#endif
+
+#define FRAME_SAMPLES 160 /* 20 ms at 8 kHz */
+/*
+ * The microphone is taken at the DSP's 48 kHz and brought to 8 kHz here,
+ * through a low-pass filter: the audio driver's own 8 kHz keeps every sixth
+ * sample with no filter, and the microphone's sound above 4 kHz folded back
+ * into the speech as a harsh, gargling noise.
+ */
+#define MIC_RATE 48000
+#define DECIM (MIC_RATE / 8000)
+#define MIC_FRAME (FRAME_SAMPLES * DECIM)
+#define FIR_TAPS 160       /* Hamming windowed sinc */
+#define FIR_CUTOFF 3600.0f /* Hz: -6 dB; flat to 3.3 kHz, -32 dB at 4 kHz */
+/*
+ * Then a high-pass filter, second order Butterworth, as the vocoder chips
+ * have: below the voice, handling noise and hum take the vocoder's bits and
+ * the gain's headroom
+ */
+#define HPF_HZ 120.0f
+/* Above this, the level is eased toward full scale rather than clipped */
+#define SOFT_KNEE 0.7f
+/*
+ * Automatic gain on the microphone, as the decoder's on the speaker
+ * (DmrSpeech.c): down at once to keep the loudest of the last half second
+ * at AGC_PEAK, up by 2% a frame at most (slow, so the noise between words
+ * is not pumped up), between AGC_MIN and AGC_MAX. Speech peaks at a few
+ * thousand: a gain of a few times.
+ */
+#define AGC_PEAK 0.5f
+#define AGC_MIN 1.0f
+#define AGC_MAX 32.0f
+#define AGC_START 8.0f
+#define AGC_RISE 1.02f
+#define AGC_PEAKS 25
+#define QUEUE_FRAMES \
+    48 /* 960 ms: the speech left at the end and a roger beep */
+/*
+ * The encoder keeps about 22 kB on the stack in its quantizer, 36 kB at
+ * most down its deepest calls (clang -fstack-usage, x86-64): as the
+ * decoder's thread (DmrSpeech.c), 48 kB, in PSRAM
+ */
+#define THREAD_STACK (48 * 1024)
+
+#ifdef CONFIG_DMR_SECTION
+#define LARGE __attribute__((section(CONFIG_DMR_SECTION)))
+#else
+#define LARGE
+#endif
+
+/* Queue from the encoding thread to the rtx thread */
+static pthread_mutex_t queueMutex = PTHREAD_MUTEX_INITIALIZER;
+/* Each frame's 49 bits before the FEC: encrypted, if at all, when sent */
+typedef char ambeBits[49];
+static ambeBits queue[QUEUE_FRAMES] LARGE;
+static unsigned queueHead;
+static unsigned queueCount;
+
+/* Encoding thread only. The encoder is made once and kept: mbelib-neo's
+ * allocator on the C62 never frees (lib/mbelib-neo/openrtx_alloc.c) */
+static mbe_ambe2450_encoder *encoder;
+static mbe_parms curMp LARGE, prevMp LARGE, prevMpEnhanced LARGE;
+static float in[FRAME_SAMPLES] LARGE;
+static stream_sample_t micBuf[2 * MIC_FRAME] LARGE __attribute__((aligned(4)));
+/* In RAM: the filter runs on every sample (about 1.3 M multiplies a second) */
+static float firTaps[FIR_TAPS];
+static float firHist[2 * FIR_TAPS]; /* Each sample twice: no wrapping */
+static unsigned firPos;
+static unsigned firPhase;
+static float hpB0, hpB1, hpB2, hpA1, hpA2; /* High-pass, normalised */
+static float hpX1, hpX2, hpY1, hpY2;
+static unsigned inFill;
+
+/* Ending a call (dmrTxVoice_finish()): the encoding thread's side */
+static uint16_t tail[ROGER_BEEP_MAX_FRAMES]; /* Tones, Hz, one per frame */
+static volatile size_t tailLen;
+/*
+ * Level of the tones: AD of AMBE+2 tone frames (TIA-102.BABA-1 7.2), 127 for
+ * -2.5 dB of full scale, 0.71 dB a step: 110 is about -14.6 dB, a sine of a
+ * third of full scale, as loud as the speech after the gain
+ */
+#define TONE_AD 110
+/* Tone IDs of single tones: 31.25 Hz each, from 7 to 122 */
+#define TONE_STEP_HZ 31.25f
+#define TONE_ID_MIN 7
+#define TONE_ID_MAX 122
+static volatile bool finishRequest; /* Set by the rtx thread */
+static volatile bool finished;      /* The last frame is queued */
+static ambeBits quietFrame LARGE;   /* Silence encoded: pads the last burst */
+static ambeBits silentBits; /* DMR's silence frame: fills a burst late */
+static volatile bool quietKnown;
+
+static volatile uint32_t statFrames;
+static volatile uint32_t statUnderruns;
+static volatile uint32_t statEncodeUs;
+static volatile uint32_t statMicPeak; /* Before the gain */
+static volatile uint64_t statMicSquares;
+static volatile uint32_t statMicSamples;
+static volatile float statGain;
+static float agcPeaks[AGC_PEAKS];
+static unsigned agcPos;
+static float agcGain;
+
+#ifdef __ZEPHYR__
+static uint8_t threadStack[THREAD_STACK] LARGE __attribute__((aligned(8)));
+#endif
+static pthread_t thread;
+static pthread_attr_t attr;
+static pathId micPath = -1;
+static volatile bool running;
+static volatile bool stopRequest;
+
+static void push(const ambeBits f)
+{
+    pthread_mutex_lock(&queueMutex);
+    /* On overflow drop the oldest frame */
+    if (queueCount == QUEUE_FRAMES) {
+        queueHead = (queueHead + 1) % QUEUE_FRAMES;
+        queueCount--;
+    }
+    memcpy(queue[(queueHead + queueCount) % QUEUE_FRAMES], f, sizeof(ambeBits));
+    queueCount++;
+    pthread_mutex_unlock(&queueMutex);
+}
+
+/** The low-pass filter, cut off at FIR_CUTOFF, unity gain */
+static void firInit(void)
+{
+    float sum = 0;
+    for (int n = 0; n < FIR_TAPS; n++) {
+        float t = (float)n - (float)(FIR_TAPS - 1) / 2.0f;
+        float x = 2.0f * (float)M_PI * FIR_CUTOFF / MIC_RATE * t;
+        float sinc = (fabsf(x) < 1e-6f) ? 1.0f : sinf(x) / x;
+        float w = 0.54f - 0.46f * cosf(2.0f * (float)M_PI * n / (FIR_TAPS - 1));
+        firTaps[n] = sinc * w;
+        sum += firTaps[n];
+    }
+    for (int n = 0; n < FIR_TAPS; n++)
+        firTaps[n] /= sum;
+    memset(firHist, 0, sizeof(firHist));
+    firPos = firPhase = 0;
+
+    /* RBJ's high-pass biquad, Q 1/sqrt(2) */
+    float w0 = 2.0f * (float)M_PI * HPF_HZ / 8000.0f;
+    float alpha = sinf(w0) / (2.0f * 0.70710678f);
+    float c = cosf(w0);
+    float a0 = 1.0f + alpha;
+    hpB0 = (1.0f + c) / 2.0f / a0;
+    hpB1 = -(1.0f + c) / a0;
+    hpB2 = hpB0;
+    hpA1 = -2.0f * c / a0;
+    hpA2 = (1.0f - alpha) / a0;
+    hpX1 = hpX2 = hpY1 = hpY2 = 0;
+    inFill = 0;
+}
+
+/** One 48 kHz sample in; true with an 8 kHz sample out in *y */
+static bool decimate(stream_sample_t x, float *y)
+{
+    float v = (float)x / 32768.0f;
+    firHist[firPos] = v;
+    firHist[firPos + FIR_TAPS] = v;
+    firPos = (firPos + 1) % FIR_TAPS;
+    if (++firPhase < DECIM)
+        return false;
+    firPhase = 0;
+
+    /* firHist[firPos] onwards: the last FIR_TAPS samples, oldest first */
+    const float *h = &firHist[firPos];
+    float acc = 0;
+    for (int k = 0; k < FIR_TAPS; k++)
+        acc += firTaps[k] * h[k];
+
+    /* Then the high-pass filter */
+    float out = hpB0 * acc + hpB1 * hpX1 + hpB2 * hpX2 - hpA1 * hpY1
+              - hpA2 * hpY2;
+    hpX2 = hpX1;
+    hpX1 = acc;
+    hpY2 = hpY1;
+    hpY1 = out;
+    *y = out;
+    return true;
+}
+
+/** A level eased above SOFT_KNEE toward full scale, never past it */
+static float softLimit(float v)
+{
+    float a = (v < 0) ? -v : v;
+    if (a <= SOFT_KNEE)
+        return v;
+    float over = (a - SOFT_KNEE) / (1.0f - SOFT_KNEE);
+    float eased = SOFT_KNEE + (1.0f - SOFT_KNEE) * over / (1.0f + over);
+    return (v < 0) ? -eased : eased;
+}
+
+/** Encode the frame in in[] as it is (no gain), and queue it */
+static void encodeRaw(bool quiet);
+
+/** Encode the frame of 8 kHz microphone samples in in[] */
+static void encode(void)
+{
+    for (unsigned i = 0; i < FRAME_SAMPLES; i++) {
+        int32_t raw = (int32_t)(in[i] * 32768.0f);
+        uint32_t mag = (uint32_t)(raw < 0 ? -raw : raw);
+        if (mag > statMicPeak)
+            statMicPeak = mag;
+        statMicSquares += (uint64_t)((int64_t)raw * raw);
+        statMicSamples++;
+    }
+
+    /* The gain for this frame, from its peak and the last half second's */
+    float max = 0;
+    for (unsigned i = 0; i < FRAME_SAMPLES; i++) {
+        float a = (in[i] < 0) ? -in[i] : in[i];
+        if (a > max)
+            max = a;
+    }
+    agcPeaks[agcPos] = max;
+    agcPos = (agcPos + 1) % AGC_PEAKS;
+    for (unsigned i = 0; i < AGC_PEAKS; i++)
+        if (agcPeaks[i] > max)
+            max = agcPeaks[i];
+    float want = (max > 0) ? AGC_PEAK / max : AGC_MAX;
+    if (want > AGC_MAX)
+        want = AGC_MAX;
+    if (want < AGC_MIN)
+        want = AGC_MIN;
+    if (want < agcGain)
+        agcGain = want;
+    else if (want > AGC_RISE * agcGain)
+        agcGain *= AGC_RISE;
+    else
+        agcGain = want;
+    statGain = agcGain;
+
+    for (unsigned i = 0; i < FRAME_SAMPLES; i++)
+        in[i] = softLimit(in[i] * agcGain);
+
+    encodeRaw(false);
+}
+
+static void encodeRaw(bool quiet)
+{
+    ambeBits f;
+#ifdef __ZEPHYR__
+    uint32_t start = k_cycle_get_32();
+#endif
+    if (mbe_encodeAmbe2450Parms(encoder, in, f, &curMp, &prevMp) < 0)
+        return;
+    mbe_moveMbeParms(&curMp, &prevMp);
+#ifdef __ZEPHYR__
+    uint32_t us = k_cyc_to_us_floor32(k_cycle_get_32() - start);
+    if (us > statEncodeUs)
+        statEncodeUs = us;
+#endif
+    if (quiet && !quietKnown) {
+        memcpy(quietFrame, f, sizeof(ambeBits));
+        quietKnown = true;
+    }
+    push(f);
+    statFrames++;
+}
+
+/**
+ * An AMBE+2 tone frame (TIA-102.BABA-1 7.2, Table 10), as mbelib-neo's
+ * encoder packs them (ambe2450_enc_pack_tone()): u0 = 63 then AD(6..1), the
+ * tone ID four times from bit 12, AD(0) at bit 44. Decoders play it as a
+ * clean tone: a speech encoder given a tone makes a buzz of it.
+ *
+ * @param hz: frequency, 0 for silence (the lowest level).
+ * @param ambeD: the frame's 49 bits.
+ */
+static void toneFrame(uint16_t hz, ambeBits ambeD)
+{
+    int ad = (hz != 0) ? TONE_AD : 0;
+    int id = (int)((float)hz / TONE_STEP_HZ + 0.5f);
+    if (id < TONE_ID_MIN)
+        id = TONE_ID_MIN;
+    if (id > TONE_ID_MAX)
+        id = TONE_ID_MAX;
+
+    memset(ambeD, 0, sizeof(ambeBits));
+    for (int i = 0; i < 6; i++) {
+        ambeD[i] = 1;
+        ambeD[6 + i] = (char)((ad >> (6 - i)) & 1);
+    }
+    for (int i = 0; i < 32; i++)
+        ambeD[12 + i] = (char)((id >> (7 - (i % 8))) & 1);
+    ambeD[44] = (char)(ad & 1);
+}
+
+/**
+ * The end of a call: silence encoded to flush the encoder (its analysis lags
+ * by 10 ms), which also fills the last voice burst, then the roger beep as
+ * tone frames.
+ */
+static void encodeTail(void)
+{
+    memset(in, 0, sizeof(in));
+    encodeRaw(true);
+
+    size_t len = tailLen;
+    for (size_t i = 0; i < len; i++) {
+        ambeBits f;
+        toneFrame(tail[i], f);
+        push(f);
+        statFrames++;
+    }
+}
+
+/**
+ * DMR's silence frame as bits, for a burst the encoder is late for. Here, on
+ * the encoding thread: mbelib-neo's decoder needs more stack than the rtx
+ * thread's (it overflowed there).
+ */
+static void silentInit(void)
+{
+    static uint8_t speech[216], burst[264];
+    static dmrAmbeFrame frames[DMR_VOICE_FRAMES];
+
+    dmrTx_silence(speech);
+    memcpy(&burst[0], &speech[0], 108);
+    memset(&burst[108], 0, 48);
+    memcpy(&burst[156], &speech[108], 108);
+    dmrVoice_frames(burst, frames);
+    mbe_decodeAmbe3600x2450Frame(frames[0], silentBits, NULL);
+}
+
+static void *encodeThread(void *arg)
+{
+    (void)arg;
+    silentInit();
+    firInit();
+
+    streamId stream = audioStream_start(micPath, micBuf, 2 * MIC_FRAME,
+                                        MIC_RATE,
+                                        STREAM_INPUT | BUF_CIRC_DOUBLE);
+    if (stream < 0)
+        return NULL;
+
+    while (!stopRequest && audioPath_getStatus(micPath) == PATH_OPEN) {
+        if (finishRequest) {
+            encodeTail();
+            finished = true;
+            break;
+        }
+        dataBlock_t audio = inputStream_getData(stream);
+        if (audio.data == NULL || audio.len == 0)
+            break;
+        /* Each block is one half of the buffer: 20 ms, one frame */
+        for (size_t i = 0; i < audio.len; i++) {
+            float y;
+            if (!decimate(audio.data[i], &y))
+                continue;
+            in[inFill++] = y;
+            if (inFill == FRAME_SAMPLES) {
+                encode();
+                inFill = 0;
+            }
+        }
+    }
+
+    audioStream_terminate(stream);
+    /* Ended otherwise (stopped, the path taken): nothing more will come */
+    finished = true;
+    return NULL;
+}
+
+bool dmrTxVoice_start(void)
+{
+    if (running)
+        return true;
+
+    if (encoder == NULL)
+        encoder = mbe_ambe2450EncoderAlloc();
+    if (encoder == NULL)
+        return false;
+    mbe_ambe2450EncoderReset(encoder);
+    mbe_initMbeParms(&curMp, &prevMp, &prevMpEnhanced);
+
+    pthread_mutex_lock(&queueMutex);
+    queueHead = queueCount = 0;
+    pthread_mutex_unlock(&queueMutex);
+    statFrames = statUnderruns = statEncodeUs = 0;
+    statMicPeak = statMicSamples = 0;
+    statMicSquares = 0;
+    memset(agcPeaks, 0, sizeof(agcPeaks));
+    agcPos = 0;
+    agcGain = statGain = AGC_START;
+    tailLen = 0;
+    finishRequest = false;
+    finished = false;
+    quietKnown = false;
+
+    micPath = audioPath_request(SOURCE_MIC, SINK_MCU, PRIO_TX);
+    if (micPath < 0)
+        return false;
+
+    stopRequest = false;
+    pthread_attr_init(&attr);
+#ifdef __ZEPHYR__
+    pthread_attr_setstack(&attr, threadStack, THREAD_STACK);
+#else
+    pthread_attr_setstacksize(&attr, THREAD_STACK);
+#endif
+    running = pthread_create(&thread, &attr, encodeThread, NULL) == 0;
+    if (!running) {
+        audioPath_release(micPath);
+        micPath = -1;
+    }
+    return running;
+}
+
+void dmrTxVoice_stop(void)
+{
+    if (!running)
+        return;
+
+    stopRequest = true;
+    pthread_join(thread, NULL);
+    running = false;
+    audioPath_release(micPath);
+    micPath = -1;
+}
+
+bool dmrTxVoice_burst(uint8_t *speech, const uint8_t *key, uint32_t mi,
+                      unsigned pos)
+{
+    /* Static: the rtx thread calls this, and its stack is small */
+    static ambeBits bits[DMR_VOICE_FRAMES];
+    static dmrAmbeFrame frames[DMR_VOICE_FRAMES];
+
+    pthread_mutex_lock(&queueMutex);
+    /* The last frames of a call: the burst filled with silence */
+    bool last = finished && quietKnown && (queueCount > 0);
+    bool ready = running && ((queueCount >= DMR_VOICE_FRAMES) || last);
+    if (ready) {
+        for (int i = 0; i < DMR_VOICE_FRAMES; i++) {
+            if (queueCount == 0) {
+                memcpy(bits[i], quietFrame, sizeof(ambeBits));
+                continue;
+            }
+            memcpy(bits[i], queue[queueHead], sizeof(ambeBits));
+            queueHead = (queueHead + 1) % QUEUE_FRAMES;
+            queueCount--;
+        }
+    }
+    pthread_mutex_unlock(&queueMutex);
+
+    if (!ready) {
+        statUnderruns++;
+        /* Clear calls send DMR's silence burst; encrypted ones encrypt it */
+        if (key == NULL)
+            return false;
+        for (int i = 0; i < DMR_VOICE_FRAMES; i++)
+            memcpy(bits[i], silentBits, sizeof(ambeBits));
+    }
+
+    for (int i = 0; i < DMR_VOICE_FRAMES; i++) {
+        if (key != NULL)
+            dmrCrypt_frame(key, mi, pos * DMR_VOICE_FRAMES + i, bits[i]);
+        mbe_encodeAmbe3600x2450Frame(bits[i], frames[i]);
+    }
+    dmrVoice_pack(frames, speech);
+    return true;
+}
+
+void dmrTxVoice_finish(const uint16_t *tones, size_t n)
+{
+    if (!running || finishRequest)
+        return;
+    if (n > ROGER_BEEP_MAX_FRAMES)
+        n = ROGER_BEEP_MAX_FRAMES;
+    if (n > 0)
+        memcpy(tail, tones, n * sizeof(uint16_t));
+    tailLen = n;
+    finishRequest = true;
+}
+
+bool dmrTxVoice_drained(void)
+{
+    if (!running)
+        return true;
+    pthread_mutex_lock(&queueMutex);
+    bool empty = (queueCount == 0);
+    pthread_mutex_unlock(&queueMutex);
+    return finished && empty;
+}
+
+void dmrTxVoice_stats(uint32_t *frames, uint32_t *underruns, uint32_t *encodeUs)
+{
+    *frames = statFrames;
+    *underruns = statUnderruns;
+    *encodeUs = statEncodeUs;
+}
+
+void dmrTxVoice_micLevel(uint32_t *peak, uint32_t *rms, uint32_t *gain)
+{
+    *gain = (uint32_t)(statGain + 0.5f);
+    *peak = statMicPeak;
+    uint32_t n = statMicSamples;
+    uint64_t mean = n ? statMicSquares / n : 0;
+    uint32_t r = 0;
+    while ((uint64_t)(r + 1) * (r + 1) <= mean)
+        r++;
+    *rms = r;
+}
+
+#else  /* CONFIG_DMR_TX_VOICE */
+
+void dmrTxVoice_finish(const uint16_t *tones, size_t n)
+{
+    (void)tones;
+    (void)n;
+}
+
+bool dmrTxVoice_drained(void)
+{
+    return true;
+}
+
+bool dmrTxVoice_start(void)
+{
+    return false;
+}
+
+void dmrTxVoice_stop(void)
+{
+}
+
+bool dmrTxVoice_burst(uint8_t *speech, const uint8_t *key, uint32_t mi,
+                      unsigned pos)
+{
+    (void)speech;
+    (void)key;
+    (void)mi;
+    (void)pos;
+    return false;
+}
+
+void dmrTxVoice_stats(uint32_t *frames, uint32_t *underruns, uint32_t *encodeUs)
+{
+    *frames = *underruns = *encodeUs = 0;
+}
+
+void dmrTxVoice_micLevel(uint32_t *peak, uint32_t *rms, uint32_t *gain)
+{
+    *peak = *rms = *gain = 0;
+}
+
+#endif /* CONFIG_DMR_TX_VOICE */
