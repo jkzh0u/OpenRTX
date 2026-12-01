@@ -231,7 +231,7 @@ In VFO mode:
 - [ ] A ride with nothing connected, then connect and side key + 0: the
       ride is there, `network time` lines give the clock time
 
-## 6. FM
+## 6. FM and DMR
 
 Same firmware, no new build. FM, on a local repeater or simplex channel:
 
@@ -257,10 +257,6 @@ Same firmware, no new build. FM, on a local repeater or simplex channel:
       the radio on a channel a second radio listens to: the screen turns red
       and it transmits, then stops 1 s after you stop. Note which level keys
       up reliably without keying on background noise
-- [ ] AI noise reduction: **Settings** > **FM** > AI denoise RX 5, listen
-      to a weak, hissy FM signal: the hiss drops, the voice stays. Note the
-      percentage shown next to the level (the processor time it takes); if
-      it says `slow`, it could not keep up and switched itself off
 - [ ] FM radio: **Menu** > **FM radio**, tune a local station (type it,
       or hold Up to seek): music from the speaker. If it stays silent, note
       it: the BK1080's audio path is the unknown. Key a second radio on the
@@ -279,13 +275,29 @@ Same firmware, no new build. FM, on a local repeater or simplex channel:
 - [ ] Spectrum: side key + **0** in FM, key a second radio within the
       view: a bar rises at its frequency; **green** tunes the VFO to it
 
+DMR, on the output frequency of a local DMR repeater:
+
+- [ ] Long **5** until `D listening`; on the repeater's frequency it shows
+      `Repeater idle` or the last call, and `CC` with its colour code
+- [ ] During a call: `TG …` and the talking radio's ID, the timeslot, the
+      time talking. Compare with a DMR radio or a hotspot dashboard
+- [ ] Speech, if built with `-DC62_DMR_VOICE=ON` (mbelib-neo, off by default):
+      clear calls play on the speaker, the green LED lit; encrypted ones
+      stay silent. Otherwise silent during calls. The log's `dmr speech`
+      lines give the frames, bit errors and the longest decode (under
+      20000 us, or the speech breaks up)
+- [ ] **#** steps the timeslot filter, **\*** keeps the colour code heard
+      (yellow top left), **0** lists the recent calls
+- [ ] The log has `dmr` lines; send the log if calls are missed or wrong
+      (`dmr signal` lines give the decoding quality)
+
 ## If something goes wrong
 
 - **A red part in Self test:** note its value. `Radio chip no answer`:
   the BK4819 bus; `FM chip ID` other than 1080: the BK1080 is missing or
   on other pins (FM radio will not work, the rest does); `DSP error` or
-  `Audio stalled`: no sound anywhere; `PSRAM bad at`: replay, saved calls
-  and AI noise reduction will misbehave.
+  `Audio stalled`: no sound anywhere; `PSRAM bad at`: replay and saved calls
+  will misbehave.
 - **`cskburn` fails before writing anything:** check the cable and burn
   mode first. Note the cable's make and its chip, and the exact error.
 - **`Channel list: none flashed`:** nothing valid at `0x2c0000`; flash

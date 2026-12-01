@@ -19,6 +19,8 @@ This build:
 - has an **FM** screen showing width, tones, repeater shift and power, with
   a signal meter marking the squelch level, and an FM settings page
   (section 10);
+- receives **DMR** ("D" mode): who calls whom on each timeslot, the colour
+  code and the recent calls, without the voice (section 11);
 - reads a **channel list** you flash next to the firmware, with FM channels
   complete with tones and repeater shift, TETRA **talkgroup names** and
   **filters** chosen on the radio (section 6): one
@@ -34,7 +36,7 @@ This build:
 - builds with Docker (section 1), and its screens can be previewed on a
   computer (section 7).
 
-It is receive only in T mode.
+It is receive only in T and D modes.
 
 ## Quick start
 
@@ -115,7 +117,7 @@ own does the same, without the side key.
 
 | Side key + | Does |
 |---|---|
-| **5** | Change mode: FM, M17, T (TETRA) |
+| **5** | Change mode: FM, M17, T (TETRA), D (DMR) |
 | **1** / **2** / **3** | FM: CTCSS off, encode, decode or both / tone down / tone up |
 | **4** | FM: bandwidth 12.5 or 25 kHz |
 | **6** | Transmit power |
@@ -149,6 +151,16 @@ was heard, when, and whether it is saved. **ESC** or **0** goes back.
 
 A short press of **#**, **\*** or **0** acts when you let go of the key, so
 that holding it does only the long press.
+
+In D mode, on the main screen:
+
+| Button | Does |
+|---|---|
+| **#** | Timeslot shown: both, TS1 only, TS2 only |
+| **\*** | Show only the colour code being heard, or any colour code again |
+| **0** | Recent calls. **Up** / **Down** to scroll, **ESC** or **0** to go back |
+
+The filters show in yellow in the top left while they hide calls.
 
 **Menu** > **Field test** shows what the receiver knows, like the service
 screen of a TETRA radio. **Up** / **Down** to scroll, **Enter** to search
@@ -287,7 +299,7 @@ pages, **#** and **\*** go from one to the next:
 | Page | Shows |
 |---|---|
 | Parts | Each part, green if it works, red if not: Radio chip (the BK4819 answers), FM chip (the BK1080's ID is 1080), PSRAM (written and read back), DSP (started), Audio (running), Battery (between 6.0 and 8.8 V), Ch list (channels and names, or `none`), Memories, Saved calls. **Green** checks again, **Up** / **Down** scroll |
-| Live | Signal (dBm), battery voltage and charge, microphone level (talk into it), PTT, AI noise reduction load, time since power on |
+| Live | Signal (dBm), battery voltage and charge, microphone level (talk into it), PTT, time since power on |
 | Keys | Each key lights up green once pressed, the last one amber, with `long` for a long press. PTT and the side key included. Here every key is only shown: hold **#** or **\*** to change page, hold **red** to leave |
 | Registers | The radio chip's 128 registers, live, two a line; **Up** / **Down** scroll |
 
@@ -766,7 +778,7 @@ CPS_CHANNEL("TETRA Site 1", 390012500, OPMODE_TETRA)
 ```
 
 with the name (ASCII, 12 characters show on screen), the frequency in Hz
-and `OPMODE_FM`, `OPMODE_M17` or `OPMODE_TETRA`. These
+and `OPMODE_FM`, `OPMODE_M17`, `OPMODE_TETRA` or `OPMODE_DMR`. These
 channels are receive only. `FM_CHANNEL` gives an FM channel a transmit
 frequency, width and tones (section 10).
 
@@ -888,7 +900,8 @@ assumed to follow it), and defines these filters:
 firmware's own UI code, at the C62's 160x128, and writes PNG files: TETRA
 searching, locked, a channel number being typed, the best signal search,
 SDS, a call, a followed call and an encrypted call; FM idle, receiving,
-on a repeater and transmitting; the menus.
+on a repeater and transmitting; DMR listening, idle, calls and the recent
+calls; the menus.
 With `-c` it also draws memory mode for each channel of a list and uses
 its talkgroup names; `-t` sets the group and talker of the example calls:
 
@@ -1099,8 +1112,6 @@ The main screen shows, from the top:
 | Scan resume | What scan does after stopping on a signal: Carrier (at first: goes on 2 s after the signal ends), Time (goes on after 5 s, signal or not) or Stop (the scan ends there). Saved |
 | VOX | Transmit while you talk, without PTT: Off (at first), or 1 (needs a loud voice) to 10 (most sensitive). Saved. See VOX below |
 | VOX delay | How long VOX keeps transmitting after you stop talking: 0.5, 1 (at first), 1.5, 2 or 3 s. Saved |
-| AI denoise RX | AI noise reduction of what you hear: Off (at first), or 1 (light, noise 3 dB down) to 10 (strong, 30 dB down). Saved. See below |
-| AI denoise TX | The same for your microphone, before it is transmitted. Saved |
 | # in TX | What **#** sends while transmitting: DTMF # (at first) or 1750 Hz, for repeaters opened by a 1750 Hz tone burst. Saved |
 | Roger beep | Tones sent when you let go of PTT, so others know you have finished: Off (at first), Classic (two rising tones), Single, Double, Chirp (three quick rising tones), Bloop (falling), Morse K (dah dit dah, "over"), Sweep (a rising whistle) or Moto MDC (the "brrrp" of a Motorola data burst). Saved |
 
@@ -1219,27 +1230,6 @@ microphone level while transmitting.
 
 Transmitting needs a licence for the band and frequency you use.
 
-### AI noise reduction
-
-The stock C62 firmware advertises "AI noise reduction" with ListenAI's own
-software, which is closed and not available here. This firmware has its
-own: RNNoise (`lib/rnnoise`), a small neural network made by Xiph and
-Mozilla that tells speech from noise, running on the C62's processor.
-
-**Settings** > **FM** > AI denoise RX cleans up what comes out of the
-speaker: hiss on weak signals, background noise from the other station.
-AI denoise TX cleans up your microphone before it goes out: wind, engines,
-crowds. Each level takes noise down 3 dB more, 3 dB at 1 to 30 dB at 10;
-higher levels can make voices sound thinner. Speech passes through, about
-10 ms later. `AI` shows in blue at the top left of the FM screen while
-either is on. FM only.
-
-Next to the level, the settings page shows how much of the processor it
-takes, measured on the radio (`5  27%`). If it ever needs more than 85 %,
-it switches itself off so that the audio does not stutter: the value says
-`slow` and `AI` turns red; changing a level tries again. Whether the C62
-keeps up has to be checked on the radio (see FIRST_FLASH.md).
-
 ### Instant replay
 
 The radio keeps the last 30 s of what it received, FM and TETRA alike,
@@ -1251,8 +1241,7 @@ last 8 are kept, the oldest cut as the 30 s fill up. Bits under 0.25 s
 **P2** again while it plays goes to the one before; holding **P2** stops.
 An amber bar at the top says which one of how many (`Replay 2/3`) and how
 far into it. Anything received meanwhile stops the replay and is heard
-instead. FM is kept as heard, after the AI noise reduction; TETRA speech as
-decoded. The broadcast FM radio is not kept.
+instead. FM is kept as heard; TETRA speech as decoded. The broadcast FM radio is not kept.
 
 ### DTMF
 
@@ -1308,3 +1297,70 @@ wide zooms a narrow signal between two bars can be missed. The screen
 stays on while the view is open.
 
 Transmitting needs a licence for the band and frequency you use.
+
+## 11. DMR mode
+
+D mode receives DMR (ETSI TS 102 361), the digital two-slot system of
+amateur repeaters and many business and public service networks. It
+shows who calls whom, on which timeslot and colour code; it does not play
+the voice. DMR speech is coded with AMBE+2, a proprietary codec that
+OpenRTX does not include, so the radio stays silent in D mode. Encrypted
+calls are marked as such. Receive only: PTT does nothing.
+
+Select it with a long **5** (or the side key + **5**) until the screen
+shows `D`, or put the frequency in the channel list:
+
+```c
+CPS_CHANNEL("DMR Rptr", 443850000, OPMODE_DMR)
+```
+
+For a repeater, use its **output** frequency, the one it transmits on.
+
+The main screen:
+
+- **listening**, in grey: no DMR signal yet;
+- when a repeater or radio is heard, line 1 shows the last call and how
+  long ago (or `Repeater idle` / `Simplex`) and the colour code in green;
+  the channel or frequency is large; below it, in VFO mode, each
+  timeslot's state (`TS1 call`, `TS2 idle`);
+- during a call: the talkgroup (`TG 3020`) or the radio called
+  (`To 3027001`) large in blue, the talking radio's ID below it, then the
+  timeslot, colour code and `late` if the call was joined after its start,
+  and the time talking. `Encrypted` in orange for a call with privacy on,
+  `Emergency` in red for an emergency call. A finished call stays 3 s;
+- the meter: **VOL**, **SIG** and **DEC**, the decoding quality (green when
+  clean, red when the symbols are hard to tell apart).
+
+A call shows as soon as voice is heard, as `Voice` and `unknown`, and is
+named within half a second from the link control in the voice: calls
+joined late are named too. **0** lists the recent calls with their
+talking radio, timeslot and age; the same talkgroup and radio again
+replace their entry.
+
+**Menu** > **Settings** > **DMR** holds the filters that **#** and **\***
+set on the main screen:
+
+| Setting | Values |
+|---|---|
+| Timeslot | Both, TS1, TS2: calls on the other timeslot are not shown |
+| Colour code | Any, or 0 to 15: calls of other colour codes are not shown (several repeaters can share a frequency with different colour codes) |
+
+They are saved with the other settings. A transmission from a single
+radio (simplex) has no timeslot and is always shown.
+
+The receive log (section 5, Receive log) gets a line for each DMR call
+and a signal line every 10 s, starting with `dmr`:
+
+```
+dmr lock: base station
+dmr TS1 CC1 call TG 3020 from 3021234
+dmr TS1 call end TG 3020 from 3021234
+dmr signal -84 dBm, locked, symbol error 9%, bursts 1532 ok 4 bad
+```
+
+DMR uses the same receive path as M17 and TETRA. The decoder was tested on
+simulated signals (unit test `DMR Receive Test`), not yet on a radio or a
+recording. `C62_DMR=OFF` builds the firmware without it. Trunked systems
+(Capacity Plus, Connect Plus, Tier III) move calls between frequencies:
+only the frequency tuned is received.
+
