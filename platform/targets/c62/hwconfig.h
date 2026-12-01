@@ -32,6 +32,9 @@ extern "C" {
 
 /* Screen has adjustable brightness */
 #define CONFIG_SCREEN_BRIGHTNESS
+
+/* Up and down repeat when held (core/input.h) */
+#define CONFIG_KEY_REPEAT
 /* Shortcut menu drawn as a grid shaped like the keypad */
 #define CONFIG_UI_MACRO_GRID
 /* FM main screen drawn like the TETRA one (ui_modes.c) */
@@ -64,8 +67,8 @@ extern "C" {
 
 /* FM VOX: transmit while talking, from the microphone level */
 #define CONFIG_VOX
-/* FM AI noise reduction, RNNoise on the CSK6 (lib/rnnoise) */
-#define CONFIG_NOISE_REDUCTION
+/* Two settings bytes left by the AI noise reduction, removed (settings.h) */
+#define CONFIG_SETTINGS_NR_GAP
 /* Broadcast FM radio, 87.5-108 MHz, on the BK1080 (Menu > FM radio) */
 #define CONFIG_BCAST_FM
 /* Instant replay of what was received, FM and TETRA (P2), 30 s in PSRAM */
@@ -86,6 +89,7 @@ extern "C" {
 #define CONFIG_UI_STACK_SECTION ".psram_section"
 #define CONFIG_UI_CALLS_SECTION ".psram_section"
 #define CONFIG_CODEC2_STACK_SECTION ".psram_section"
+#define CONFIG_DMR_SECTION ".psram_section"
 
 /* Battery type */
 #define CONFIG_BAT_LIION

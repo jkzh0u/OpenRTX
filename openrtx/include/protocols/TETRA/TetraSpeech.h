@@ -7,6 +7,7 @@
 #ifndef OPENRTX_TETRA_SPEECH_H
 #define OPENRTX_TETRA_SPEECH_H
 
+#include <stdbool.h>
 #include <stdint.h>
 
 #ifdef __cplusplus
@@ -57,6 +58,11 @@ void tetraSpeech_follow(uint8_t tn);
  * from any thread.
  */
 void tetraSpeech_alert(void);
+
+/**
+ * @return true while speech plays on the speaker (the green LED lit).
+ */
+bool tetraSpeech_playing(void);
 
 /**
  * Speech statistics since boot, for test and remote control.

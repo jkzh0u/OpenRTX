@@ -62,6 +62,7 @@ static pthread_attr_t attr;
 static volatile bool running;
 static volatile bool stopRequest;
 static volatile uint8_t alertFrames; /* Alert frames left to play */
+static volatile bool playing;        /* Speech on the speaker */
 static unsigned alertPhase;          /* Playback thread only */
 
 /* One period of 1 kHz at 8 kHz, scaled to +-1000 */
@@ -153,6 +154,7 @@ static void playBurst(void)
     /* The green LED on top: lit while speech plays, as for an open squelch
      * in FM */
     platform_ledOn(GREEN);
+    playing = true;
 
     unsigned silence = 0;
     while (!stopRequest && silence < SILENCE_FRAMES
@@ -181,6 +183,7 @@ static void playBurst(void)
         outputStream_sync(stream, true);
     }
 
+    playing = false;
     audioStream_stop(stream);
     audioPath_release(path);
     platform_ledOff(GREEN);
@@ -305,6 +308,11 @@ void tetraSpeech_alert(void)
     alertFrames = ALERT_FRAMES;
 }
 
+bool tetraSpeech_playing(void)
+{
+    return playing;
+}
+
 void tetraSpeech_playStats(uint32_t *played, uint32_t *busy, uint32_t *noStream,
                            uint32_t *noBuffer, uint32_t *bursts,
                            uint32_t *streams)
@@ -325,6 +333,11 @@ void tetraSpeech_stats(uint32_t *frames, uint32_t *bad, uint32_t *otherTs)
 }
 
 #else  /* CONFIG_TETRA_SPEECH */
+
+bool tetraSpeech_playing(void)
+{
+    return false;
+}
 
 void tetraSpeech_stats(uint32_t *frames, uint32_t *bad, uint32_t *otherTs)
 {

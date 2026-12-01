@@ -85,9 +85,15 @@
 #include "protocols/TETRA/TetraConfig.h"
 #include "protocols/TETRA/TetraIds.h"
 #include "protocols/TETRA/TetraStatus.h"
-#ifdef CONFIG_TETRA_LOG
-#include "protocols/TETRA/TetraLog.h"
 #endif
+#ifdef CONFIG_DMR_RX
+#include "protocols/DMR/DmrStatus.h"
+#endif
+#ifdef CONFIG_DMR_TX
+#include "protocols/DMR/DmrTx.h"
+#endif
+#if defined(CONFIG_TETRA) && defined(CONFIG_TETRA_LOG)
+#include "protocols/TETRA/TetraLog.h"
 #endif
 
 /* UI main screen functions, their implementation is in "ui_main.c" */
@@ -178,6 +184,9 @@ const char *settings_items[] =
 #ifdef CONFIG_TETRA
     "TETRA",
 #endif
+#ifdef CONFIG_DMR_RX
+    "DMR",
+#endif
     "Accessibility",
     "Default Settings"
 };
@@ -191,6 +200,7 @@ const char *display_items[] =
     "Contrast",
 #endif
     "Timer",
+    "Dim Timer",
     "Battery Icon"
 };
 
@@ -239,14 +249,32 @@ const char* settings_fm_items[] =
     "VOX",
     "VOX delay",
 #endif
-#ifdef CONFIG_NOISE_REDUCTION
-    "AI denoise RX",
-    "AI denoise TX",
-#endif
 #ifdef CONFIG_DTMF
     "# in TX",
 #endif
 };
+
+#ifdef CONFIG_DMR_RX
+const char *settings_dmr_items[] =
+{
+    "RX timeslot",
+    "RX colour code",
+#ifdef CONFIG_DMR_TX
+    "TX colour code",
+    "Talkgroup",
+    "Radio ID",
+    "Power",
+#ifdef CONFIG_ROGER_BEEP
+    "Talk permit",
+    "Roger beep",
+#endif
+#ifdef CONFIG_VOX
+    "VOX",
+    "VOX delay",
+#endif
+#endif
+};
+#endif
 
 #ifdef CONFIG_TETRA
 const char *settings_tetra_items[] =
@@ -367,6 +395,9 @@ const char *settings_memory_items[] =
 };
 const uint8_t settings_memory_num = sizeof(settings_memory_items) / sizeof(settings_memory_items[0]);
 #endif
+#ifdef CONFIG_DMR_RX
+const uint8_t settings_dmr_num = sizeof(settings_dmr_items) / sizeof(settings_dmr_items[0]);
+#endif
 const uint8_t settings_accessibility_num = sizeof(settings_accessibility_items)/sizeof(settings_accessibility_items[0]);
 #ifdef CONFIG_TETRA
 const uint8_t settings_tetra_num = sizeof(settings_tetra_items)/sizeof(settings_tetra_items[0]);
@@ -389,6 +420,7 @@ static bool layout_ready = false;
 static bool redraw_needed = true;
 
 static bool standby = false;
+static bool dimmed = false;
 static long long last_event_tick = 0;
 
 // UI event queue
@@ -970,6 +1002,139 @@ static bool _ui_tetraKeys(kbd_msg_t msg)
 }
 #endif
 
+#ifdef CONFIG_DMR_RX
+/* In ui_modes.c and ui_menu.c */
+extern void _ui_drawDmrRecent(ui_state_t *ui_state);
+extern void _ui_drawSettingsDmr(ui_state_t *ui_state);
+
+/**
+ * Hand the DMR filters (Settings > DMR, # and *) to the receiver.
+ */
+static void _ui_dmrApplySettings(void)
+{
+    dmrStatus_setFilter(state.settings.dmrSlotFilter,
+                        state.settings.dmrColourCode);
+}
+
+#ifdef CONFIG_DMR_TX
+static void _ui_changeFmSetting(uint8_t item, int step);
+
+/** An ID or talkgroup one up or down, from 1 to DMR_TX_ID_MAX around */
+static uint32_t _ui_stepDmrId(uint32_t id, int step)
+{
+    if ((step < 0) && (id <= 1))
+        return DMR_TX_ID_MAX;
+    if ((step > 0) && (id >= DMR_TX_ID_MAX))
+        return 1;
+    return id + step;
+}
+#endif
+
+/**
+ * Change a DMR setting.
+ *
+ * @param item: enum settingsDmrItems.
+ * @param step: +1 or -1.
+ */
+static void _ui_changeDmrSetting(uint8_t item, int step)
+{
+    switch (item) {
+#ifdef CONFIG_DMR_TX
+        case DMR_TX_CC: {
+            uint8_t cc = dmrTx_colourCode(state.settings.dmrTxCc);
+            state.settings.dmrTxCc = (uint8_t)(((cc + 16 + step) % 16) + 1);
+            return;
+        }
+        case DMR_TX_TG:
+            state.settings.dmrTxTg =
+                _ui_stepDmrId(dmrTx_talkgroup(state.settings.dmrTxTg), step);
+            return;
+        case DMR_TX_ID:
+            state.settings.dmrTxId =
+                _ui_stepDmrId(dmrTx_radioId(state.settings.dmrTxId), step);
+            return;
+        case DMR_POWER:
+            _ui_changeFmSetting(FM_POWER, step);
+            return;
+#ifdef CONFIG_ROGER_BEEP
+        case DMR_TALK_PERMIT:
+            state.settings.dmrTalkPermit =
+                (uint8_t)((state.settings.dmrTalkPermit + TALK_PERMIT_STYLES
+                           + step) % TALK_PERMIT_STYLES);
+            return;
+        case DMR_ROGER_BEEP:
+            state.settings.dmrRogerBeep =
+                (uint8_t)((state.settings.dmrRogerBeep + ROGER_BEEP_STYLES
+                           + step) % ROGER_BEEP_STYLES);
+            return;
+#endif
+#ifdef CONFIG_VOX
+        case DMR_VOX:
+            state.settings.dmrVoxLevel =
+                (uint8_t)((state.settings.dmrVoxLevel + VOX_LEVELS + 1 + step)
+                          % (VOX_LEVELS + 1));
+            return;
+        case DMR_VOX_DELAY:
+            state.settings.dmrVoxDelay =
+                (uint8_t)((state.settings.dmrVoxDelay + VOX_DELAYS + step)
+                          % VOX_DELAYS);
+            return;
+#endif
+#endif
+        case DMR_TIMESLOT:
+            state.settings.dmrSlotFilter =
+                (uint8_t)((state.settings.dmrSlotFilter + 3 + step) % 3);
+            break;
+        case DMR_COLOUR_CODE:
+            state.settings.dmrColourCode =
+                (uint8_t)((state.settings.dmrColourCode + 17 + step) % 17);
+            break;
+        default:
+            return;
+    }
+    _ui_dmrApplySettings();
+}
+
+/**
+ * DMR keys on the main screens:
+ * - #: timeslot shown, both, 1 or 2;
+ * - *: only the colour code heard, or any again;
+ * - 0: recent calls.
+ *
+ * @return true if the key was used.
+ */
+static bool _ui_dmrKeys(kbd_msg_t msg)
+{
+    if((state.channel.mode != OPMODE_DMR) || msg.long_press)
+        return false;
+
+    if(msg.keys & KEY_HASH)
+    {
+        _ui_changeDmrSetting(DMR_TIMESLOT, 1);
+        return true;
+    }
+    if(msg.keys & KEY_STAR)
+    {
+        struct dmrStatus ds;
+        dmr_getStatus(&ds);
+        if(state.settings.dmrColourCode != 0)
+            state.settings.dmrColourCode = 0;
+        else if(ds.ccKnown)
+            state.settings.dmrColourCode = ds.colourCode + 1;
+        _ui_dmrApplySettings();
+        return true;
+    }
+    if(msg.keys & KEY_0)
+    {
+        ui_state.last_main_state = state.ui_screen;
+        ui_state.menu_selected = 0;
+        state.ui_screen = DMR_RECENT;
+        return true;
+    }
+    return false;
+}
+#endif
+
 int _ui_handleToneSelectScroll(bool direction_up);
 
 #ifdef CONFIG_SELFTEST
@@ -1284,17 +1449,6 @@ static void _ui_changeFmSetting(uint8_t item, int step)
             break;
 #endif
 
-#ifdef CONFIG_NOISE_REDUCTION
-        case FM_NR_RX:
-            state.settings.nrRx =
-                (uint8_t)((state.settings.nrRx + 11 + step) % 11);
-            break;
-
-        case FM_NR_TX:
-            state.settings.nrTx =
-                (uint8_t)((state.settings.nrTx + 11 + step) % 11);
-            break;
-#endif
 
 #ifdef CONFIG_VOX
         case FM_VOX:
@@ -1541,9 +1695,11 @@ static void _ui_fsm_vfoOfMode(void)
 
 /**
  * Memory mode from the VFO: on the last channel used in the VFO's mode, or
- * the first one of that mode, else on the last channel as before.
+ * the first one of that mode. Without a channel of that mode the VFO stays:
+ * the last channel used would be of another mode (an M17 VFO went to the
+ * DMR channel at the top of the list).
  *
- * @return as _ui_fsm_loadChannel().
+ * @return as _ui_fsm_loadChannel(), -1 with no channel of the mode.
  */
 static int _ui_fsm_enterMemory(bool *sync_rtx)
 {
@@ -1554,7 +1710,7 @@ static int _ui_fsm_enterMemory(bool *sync_rtx)
 
     int32_t idx = _ui_memoryChannelOfMode(from, 1, mode);
     if(idx < 0)
-        idx = state.channel_index;
+        return -1;
 
     return _ui_fsm_loadChannel((int16_t)idx, sync_rtx);
 }
@@ -2189,13 +2345,36 @@ extern long long replayNothingUntil;
 /**
  * P2 on the main screens and the FM radio: instant replay of the last
  * transmission received; again while it plays, the one before. Held, it
- * stops. Acts when let go, so that holding it only stops.
+ * stops. Acts when let go, so that holding it only stops. Red stops it too,
+ * on any screen, and does nothing else until let go.
  *
  * @return true if the key was used.
  */
 static bool _ui_replayKey(kbd_msg_t msg)
 {
     static bool pending;
+    static bool redStopped;
+
+    // Red while a replay plays: stopped, and the press used up (held on, or
+    // let go, it would go back or switch modes)
+    if (redStopped) {
+        if (msg.keys & KEY_ESC)
+            return true;
+        redStopped = false;
+        if (msg.keys == 0)
+            return true;
+    }
+    if (msg.keys & KEY_ESC) {
+        struct replayStatus r;
+        replay_get(&r);
+        if (r.playing) {
+            pending = false;
+            replay_stop();
+            redStopped = true;
+            return true;
+        }
+    }
+
 
     bool here = (state.ui_screen == MAIN_VFO) || (state.ui_screen == MAIN_MEM);
     #ifdef CONFIG_BCAST_FM
@@ -2684,6 +2863,17 @@ static void _ui_changeTimer(int variation)
     state.settings.display_timer += variation;
 }
 
+static void _ui_changeDimTimer(int variation)
+{
+    if ((state.settings.dimTimer == TIMER_OFF && variation < 0) ||
+        (state.settings.dimTimer == TIMER_1H && variation > 0))
+    {
+        return;
+    }
+
+    state.settings.dimTimer += variation;
+}
+
 static void _ui_changeMacroLatch(bool newVal)
 {
     state.settings.macroMenuLatch = newVal ? 1 : 0;
@@ -2732,6 +2922,22 @@ static void _ui_changePhoneticSpell(bool newVal)
                                    state.settings.vpPhoneticSpell);
 }
 
+/**
+ * The time of a display timer setting, in ms, or 0 for off.
+ */
+static long long _ui_timerMs(uint8_t timer)
+{
+    if (timer == TIMER_OFF)
+        return 0;
+    if (timer <= TIMER_30S)
+        return 5000LL * timer;
+    if (timer <= TIMER_5M)
+        return 60000LL * (timer - (TIMER_1M - 1));
+    if (timer <= TIMER_45M)
+        return 60000LL * 15 * (timer - (TIMER_15M - 1));
+    return 60LL * 60 * 1000;
+}
+
 bool _ui_checkStandby(long long time_since_last_event)
 {
     if (standby)
@@ -2739,35 +2945,36 @@ bool _ui_checkStandby(long long time_since_last_event)
         return false;
     }
 
-    switch (state.settings.display_timer)
-    {
-        case TIMER_OFF:
-            return false;
-        case TIMER_5S:
-        case TIMER_10S:
-        case TIMER_15S:
-        case TIMER_20S:
-        case TIMER_25S:
-        case TIMER_30S:
-            return time_since_last_event >= (5000 * state.settings.display_timer);
-        case TIMER_1M:
-        case TIMER_2M:
-        case TIMER_3M:
-        case TIMER_4M:
-        case TIMER_5M:
-            return time_since_last_event >=
-                (60000 * (state.settings.display_timer - (TIMER_1M - 1)));
-        case TIMER_15M:
-        case TIMER_30M:
-        case TIMER_45M:
-            return time_since_last_event >=
-                (60000 * 15 * (state.settings.display_timer - (TIMER_15M - 1)));
-        case TIMER_1H:
-            return time_since_last_event >= 60 * 60 * 1000;
-    }
+    long long ms = _ui_timerMs(state.settings.display_timer);
+    return (ms != 0) && (time_since_last_event >= ms);
+}
 
-    // unreachable code
-    return false;
+/**
+ * The display is dimmed after the dim timer, when that comes before standby.
+ */
+static bool _ui_checkDim(long long time_since_last_event)
+{
+    if (standby || dimmed)
+        return false;
+
+    long long ms = _ui_timerMs(state.settings.dimTimer);
+    return (ms != 0) && (time_since_last_event >= ms);
+}
+
+/**
+ * The dimmed backlight: a fifth of the brightness set, at least 5%.
+ */
+static uint8_t _ui_dimLevel()
+{
+    uint8_t level = state.settings.brightness / 5;
+    return (level < 5) ? 5 : level;
+}
+
+static void _ui_enterDim()
+{
+    dimmed = true;
+    if (_ui_dimLevel() < state.settings.brightness)
+        display_setBacklightLevel(_ui_dimLevel());
 }
 
 static void _ui_enterStandby()
@@ -2776,6 +2983,7 @@ static void _ui_enterStandby()
         return;
 
     standby = true;
+    dimmed = false;
     redraw_needed = false;
     display_setBacklightLevel(0);
 }
@@ -2783,6 +2991,13 @@ static void _ui_enterStandby()
 static bool _ui_exitStandby(long long now)
 {
     last_event_tick = now;
+
+    // A dimmed display is lit again, and the key still acts
+    if (dimmed)
+    {
+        dimmed = false;
+        display_setBacklightLevel(state.settings.brightness);
+    }
 
     if(!standby)
         return false;
@@ -2816,8 +3031,8 @@ int _ui_handleToneSelectScroll(bool direction_up)
 }
 
 /**
- * Next radio mode: FM, M17, TETRA (the ones built in). Side key + 5, or a
- * long 5 on the main screens.
+ * Next radio mode: FM, M17, TETRA, DMR (the ones built in). Side key + 5,
+ * or a long 5 on the main screens.
  */
 static void _ui_cycleMode(bool *sync_rtx, enum vpQueueFlags queueFlags)
 {
@@ -2828,6 +3043,9 @@ static void _ui_cycleMode(bool *sync_rtx, enum vpQueueFlags queueFlags)
         #endif
         #ifdef CONFIG_TETRA
         OPMODE_TETRA,
+        #endif
+        #ifdef CONFIG_DMR_RX
+        OPMODE_DMR,
         #endif
     };
     size_t count = sizeof(modes) / sizeof(modes[0]);
@@ -2961,6 +3179,10 @@ static bool _ui_memNumberKeys(kbd_msg_t msg, bool *sync_rtx)
 
     #ifdef CONFIG_TETRA
     if((digit == 0) && !typing && (state.channel.mode == OPMODE_TETRA))
+        return false;
+    #endif
+    #ifdef CONFIG_DMR_RX
+    if((digit == 0) && !typing && (state.channel.mode == OPMODE_DMR))
         return false;
     #endif
 
@@ -3472,6 +3694,9 @@ void ui_init()
 #ifdef UI_MEMORY_BY_MODE
     _ui_checkStartChannel();
 #endif
+#ifdef CONFIG_DMR_RX
+    _ui_dmrApplySettings();
+#endif
 }
 
 void ui_drawSplashScreen()
@@ -3570,6 +3795,205 @@ static enum vpGPSInfoFlags GetGPSDirectionOrSpeedChanged()
 }
 #endif // CONFIG_GPS
 
+#ifdef CONFIG_KEY_REPEAT
+/**
+ * The screens where up and down kept pressed repeat: menus and lists.
+ */
+static bool _ui_repeatScreen()
+{
+    switch (state.ui_screen)
+    {
+        case MENU_TOP:
+        case MENU_BANK:
+        case MENU_CHANNEL:
+        case MENU_CONTACTS:
+        case MENU_SETTINGS:
+        case MENU_BACKUP_RESTORE:
+        case MENU_INFO:
+        case SETTINGS_TIMEDATE:
+        case SETTINGS_DISPLAY:
+        case SETTINGS_GPS:
+        case SETTINGS_RADIO:
+        case SETTINGS_M17:
+        case SETTINGS_FM:
+        case SETTINGS_ACCESSIBILITY:
+        case SETTINGS_TETRA:
+        case SETTINGS_MEMORY:
+        case TONE_PICK:
+        case TETRA_RECENT:
+        case TETRA_FIELD_TEST:
+        case TETRA_MESSAGES:
+        case TETRA_ACTIVITY:
+#ifdef CONFIG_DMR_RX
+        case DMR_RECENT:
+        case SETTINGS_DMR:
+#endif
+            return true;
+        default:
+            return false;
+    }
+}
+#endif
+
+/* A number typed on a menu item that holds one (_ui_menuNumberKey) */
+#define NUM_ENTRY_TIMEOUT_MS 2000
+static uint32_t num_entry_value;
+static long long num_entry_tick;
+static uint8_t num_entry_screen;
+static uint8_t num_entry_item;
+
+/**
+ * The range of the selected menu item, when it is a number that can be typed.
+ *
+ * @return true if it is one.
+ */
+static bool _ui_menuNumberRange(uint32_t *min, uint32_t *max)
+{
+    *min = 0;
+    switch (state.ui_screen)
+    {
+#ifdef CONFIG_SCREEN_BRIGHTNESS
+        case SETTINGS_DISPLAY:
+            if (ui_state.menu_selected != D_BRIGHTNESS)
+                return false;
+            *min = 5;
+            *max = 100;
+            return true;
+#endif
+#ifdef CONFIG_M17
+        case SETTINGS_M17:
+            *max = 15;
+            return (ui_state.menu_selected == M17_CAN);
+#endif
+        case SETTINGS_FM:
+            switch (ui_state.menu_selected)
+            {
+#ifdef CONFIG_VOX
+                case FM_VOX:
+                    *max = VOX_LEVELS;
+                    return true;
+#endif
+                default:
+                    return false;
+            }
+#ifdef CONFIG_DMR_TX
+        case SETTINGS_DMR:
+            switch (ui_state.menu_selected)
+            {
+                case DMR_TX_CC:
+                    *max = 15;
+                    return true;
+                case DMR_TX_TG:
+                case DMR_TX_ID:
+                    *min = 1;
+                    *max = DMR_TX_ID_MAX;
+                    return true;
+#ifdef CONFIG_VOX
+                case DMR_VOX:
+                    *max = VOX_LEVELS;
+                    return true;
+#endif
+                default:
+                    return false;
+            }
+#endif
+        default:
+            return false;
+    }
+}
+
+static void _ui_menuNumberSet(uint32_t value, bool *sync_rtx)
+{
+    switch (state.ui_screen)
+    {
+#ifdef CONFIG_SCREEN_BRIGHTNESS
+        case SETTINGS_DISPLAY:
+            state.settings.brightness = value;
+            display_setBacklightLevel(state.settings.brightness);
+            break;
+#endif
+#ifdef CONFIG_M17
+        case SETTINGS_M17:
+            state.settings.m17_can = value;
+            *sync_rtx = true;
+            break;
+#endif
+        case SETTINGS_FM:
+            switch (ui_state.menu_selected)
+            {
+#ifdef CONFIG_VOX
+                case FM_VOX:
+                    state.settings.voxLevel = value;
+                    break;
+#endif
+                default:
+                    break;
+            }
+            *sync_rtx = true;
+            break;
+#ifdef CONFIG_DMR_TX
+        case SETTINGS_DMR:
+            switch (ui_state.menu_selected)
+            {
+                case DMR_TX_CC:
+                    state.settings.dmrTxCc = (uint8_t)(value + 1);
+                    break;
+                case DMR_TX_TG:
+                    state.settings.dmrTxTg = value;
+                    break;
+                case DMR_TX_ID:
+                    state.settings.dmrTxId = value;
+                    break;
+#ifdef CONFIG_VOX
+                case DMR_VOX:
+                    state.settings.dmrVoxLevel = (uint8_t)value;
+                    break;
+#endif
+                default:
+                    break;
+            }
+            *sync_rtx = true;
+            break;
+#endif
+        default:
+            break;
+    }
+}
+
+/**
+ * A number key on a menu item that holds a number sets it: 7 then 0 is 70.
+ * Each digit is applied at once; a pause, another item, or a number too big
+ * starts again from the digit.
+ *
+ * @return true if the key was taken.
+ */
+static bool _ui_menuNumberKey(kbd_msg_t msg, bool *sync_rtx)
+{
+    if (msg.long_press || msg.repeat || !input_isNumberPressed(msg))
+        return false;
+
+    uint32_t min, max;
+    if (!_ui_menuNumberRange(&min, &max))
+        return false;
+
+    long long now = getTick();
+    uint32_t digit = input_getPressedNumber(msg);
+    uint64_t next = (uint64_t)num_entry_value * 10 + digit;
+    uint32_t typed = (next > max) ? max + 1 : (uint32_t)next;
+    if ((now - num_entry_tick >= NUM_ENTRY_TIMEOUT_MS)
+        || (num_entry_screen != state.ui_screen)
+        || (num_entry_item != ui_state.menu_selected) || (typed > max))
+        typed = digit;
+
+    num_entry_value = typed;
+    num_entry_tick = now;
+    num_entry_screen = state.ui_screen;
+    num_entry_item = ui_state.menu_selected;
+
+    _ui_menuNumberSet((typed < min) ? min : typed, sync_rtx);
+    return true;
+}
+
 void ui_updateFSM(bool *sync_rtx)
 {
     // Check for events
@@ -3618,6 +4042,11 @@ void ui_updateFSM(bool *sync_rtx)
         msg.value = event.payload;
         bool f1Handled = false;
         enum vpQueueFlags queueFlags = vp_getVoiceLevelQueueFlags();
+#ifdef CONFIG_KEY_REPEAT
+        // Up or down kept pressed repeats in menus and lists only
+        if(msg.repeat && !_ui_repeatScreen())
+            return;
+#endif
 #ifdef CONFIG_TORCH
         // P1: torch, on any screen, without waking the display (not in the
         // self test, which shows the key)
@@ -3693,6 +4122,8 @@ void ui_updateFSM(bool *sync_rtx)
         int priorUIScreen = state.ui_screen;
         if(state.ui_screen <= SELF_TEST)
             menuSelOfScreen[state.ui_screen] = ui_state.menu_selected;
+        // A number typed on a menu item holding one sets it
+        if(!_ui_menuNumberKey(msg, sync_rtx))
         switch(state.ui_screen)
         {
             // VFO screen
@@ -3762,6 +4193,13 @@ void ui_updateFSM(bool *sync_rtx)
                     if(_ui_tetraKeys(msg))
                     {
                         // TETRA filter, hold, line 1 or recent calls
+                    }
+                    else
+                    #endif
+                    #ifdef CONFIG_DMR_RX
+                    if(_ui_dmrKeys(msg))
+                    {
+                        // DMR filters or recent calls
                     }
                     else
                     #endif
@@ -4051,6 +4489,13 @@ void ui_updateFSM(bool *sync_rtx)
                     }
                     else
                     #endif
+                    #ifdef CONFIG_DMR_RX
+                    if(_ui_dmrKeys(msg))
+                    {
+                        // DMR filters or recent calls
+                    }
+                    else
+                    #endif
                     #ifdef CONFIG_FAST_COPY
                     if(_ui_fastCopyKey(msg))
                     {
@@ -4144,6 +4589,29 @@ void ui_updateFSM(bool *sync_rtx)
                 }
                 break;
             // Top menu screen
+            #ifdef CONFIG_DMR_RX
+            // DMR recent calls: Up and Down scroll
+            case DMR_RECENT:
+                if(msg.long_press)
+                    break;
+                if(msg.keys & KEY_UP || msg.keys & KNOB_LEFT)
+                {
+                    if(ui_state.menu_selected > 0)
+                        ui_state.menu_selected--;
+                }
+                else if(msg.keys & KEY_DOWN || msg.keys & KNOB_RIGHT)
+                {
+                    struct dmrStatus ds;
+                    dmr_getStatus(&ds);
+                    if(ui_state.menu_selected + 1 < ds.nRecent)
+                        ui_state.menu_selected++;
+                }
+                else if(msg.keys & (KEY_ESC | KEY_0 | KEY_ENTER))
+                {
+                    state.ui_screen = ui_state.last_main_state;
+                }
+                break;
+            #endif
             #ifdef CONFIG_SPECTRUM
             case SPECTRUM:
                 _ui_spectrumKey(msg, sync_rtx);
@@ -4410,6 +4878,11 @@ void ui_updateFSM(bool *sync_rtx)
                             state.ui_screen = SETTINGS_TETRA;
                             break;
 #endif
+#ifdef CONFIG_DMR_RX
+                        case S_DMR:
+                            state.ui_screen = SETTINGS_DMR;
+                            break;
+#endif
                         case S_ACCESSIBILITY:
                             state.ui_screen = SETTINGS_ACCESSIBILITY;
                             break;
@@ -4547,6 +5020,9 @@ void ui_updateFSM(bool *sync_rtx)
                             _ui_changeTimer(-1);
                             vp_announceDisplayTimer();
                             break;
+                        case D_DIM_TIMER:
+                            _ui_changeDimTimer(-1);
+                            break;
                         case D_BATTERY:
                             state.settings.showBatteryIcon = !state.settings.showBatteryIcon;
                             break;
@@ -4576,6 +5052,9 @@ void ui_updateFSM(bool *sync_rtx)
                         case D_TIMER:
                             _ui_changeTimer(+1);
                             vp_announceDisplayTimer();
+                            break;
+                        case D_DIM_TIMER:
+                            _ui_changeDimTimer(+1);
                             break;
                         default:
                             state.ui_screen = SETTINGS_DISPLAY;
@@ -5062,6 +5541,28 @@ void ui_updateFSM(bool *sync_rtx)
                     _ui_menuBack(MENU_SETTINGS);
                 break;
 #endif
+#ifdef CONFIG_DMR_RX
+            // DMR settings: Enter, then Up / Down change the value
+            case SETTINGS_DMR:
+                if(ui_state.edit_mode &&
+                   (msg.keys & (KEY_UP | KEY_DOWN | KNOB_LEFT | KNOB_RIGHT |
+                                KEY_LEFT | KEY_RIGHT)))
+                {
+                    int step = (msg.keys & (KEY_UP | KNOB_RIGHT | KEY_RIGHT))
+                             ? 1 : -1;
+                    _ui_changeDmrSetting(ui_state.menu_selected, step);
+                    *sync_rtx = true;
+                }
+                else if(msg.keys & KEY_UP || msg.keys & KNOB_LEFT)
+                    _ui_menuUp(settings_dmr_num);
+                else if(msg.keys & KEY_DOWN || msg.keys & KNOB_RIGHT)
+                    _ui_menuDown(settings_dmr_num);
+                else if(msg.keys & KEY_ENTER)
+                    ui_state.edit_mode = !ui_state.edit_mode;
+                else if(msg.keys & KEY_ESC)
+                    _ui_menuBack(MENU_SETTINGS);
+                break;
+#endif
             case SETTINGS_RESET2DEFAULTS:
                 if(! ui_state.edit_mode){
                     //require a confirmation ENTER, then another
@@ -5081,6 +5582,9 @@ void ui_updateFSM(bool *sync_rtx)
                         state_resetSettingsAndVfo();
 #ifdef CONFIG_TETRA
                         _ui_tetraApplySettings();
+#endif
+#ifdef CONFIG_DMR_RX
+                        _ui_dmrApplySettings();
 #endif
                         _ui_menuBack(MENU_SETTINGS);
                     }
@@ -5155,6 +5659,16 @@ void ui_updateFSM(bool *sync_rtx)
         // A TETRA call wakes the screen and keeps it on
         tetraCall = _ui_tetraCallActive();
         #endif
+        #ifdef CONFIG_DMR_RX
+        // So does a DMR call
+        if(state.channel.mode == OPMODE_DMR)
+        {
+            struct dmrStatus ds;
+            dmr_getStatus(&ds);
+            for(int i = 0; i < 3; i++)
+                tetraCall = tetraCall || ds.slot[i].active;
+        }
+        #endif
 
         bool watching = false;
         #ifdef CONFIG_SPECTRUM
@@ -5176,6 +5690,10 @@ void ui_updateFSM(bool *sync_rtx)
         if (_ui_checkStandby(now - last_event_tick))
         {
             _ui_enterStandby();
+        }
+        else if (_ui_checkDim(now - last_event_tick))
+        {
+            _ui_enterDim();
         }
     }
 }
@@ -5241,6 +5759,14 @@ bool ui_updateGUI()
             break;
         case TETRA_FIELD_TEST:
             _ui_drawTetraFieldTest(&ui_state);
+            break;
+#endif
+#ifdef CONFIG_DMR_RX
+        case DMR_RECENT:
+            _ui_drawDmrRecent(&ui_state);
+            break;
+        case SETTINGS_DMR:
+            _ui_drawSettingsDmr(&ui_state);
             break;
 #endif
 #ifdef CONFIG_FAST_COPY

@@ -76,6 +76,10 @@ void state_init()
     if (state.settings.brightness > 100) {
         state.settings.brightness = 100;
     }
+
+    if (state.settings.dimTimer > TIMER_1H) {
+        state.settings.dimTimer = TIMER_OFF;
+    }
 }
 
 /**

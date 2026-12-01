@@ -93,6 +93,25 @@ option(C62_TETRA_ROAM "TETRA cell tracking" ON)
 option(C62_TETRA_LOG "TETRA receive log over UART" ON)
 set(C62_TETRA_LOG_HISTORY 262144 CACHE STRING
     "TETRA log kept in PSRAM, bytes")
+# C62_DMR: DMR receive mode ("D" after T under key 5): who calls whom on each
+#   timeslot, from the link control (openrtx/include/protocols/DMR/
+#   DmrLink.h). Receive only. Its log lines go to the TETRA log
+#   (C62_TETRA_LOG).
+option(C62_DMR "DMR receive mode" ON)
+# C62_DMR_VOICE: play DMR speech, AMBE+2, decoded by mbelib-neo
+#   (lib/mbelib-neo, DmrSpeech.h). Off by default and left out of the release
+#   binaries: executables built from it may be covered by patents
+#   (lib/mbelib-neo/README.OpenRTX). Needs C62_DMR.
+option(C62_DMR_VOICE "DMR speech, with mbelib-neo (see lib/mbelib-neo)" OFF)
+# C62_DMR_TX: DMR transmit test. PTT in D mode sends a call (header,
+#   voice superframes, terminator), the microphone's speech encoded by
+#   mbelib-neo with C62_DMR_VOICE, else silence, to C62_DMR_TX_TG from
+#   C62_DMR_TX_SRC on colour code 1, carrier on throughout, at the channel's
+#   power (OpMode_DMR.cpp), on any frequency: staying within your licence
+#   is up to you. Needs C62_DMR. Off by default.
+option(C62_DMR_TX "DMR transmit test" OFF)
+set(C62_DMR_TX_SRC 37271 CACHE STRING "DMR transmit test: this radio's ID")
+set(C62_DMR_TX_TG 37270 CACHE STRING "DMR transmit test: talkgroup called")
 set(C62_REG43_SWEEP_MS 1400 CACHE STRING "REG_43 sweep dwell time, ms")
 # C62_CHANNELS: also build the channel list image build_c62/zephyr/
 #   channels.bin from this list, to flash at 0x2c0000 next to the firmware.
@@ -225,20 +244,91 @@ target_sources(app PRIVATE ${OPENRTX_ROOT}/openrtx/src/core/replay.c)
 target_sources(app PRIVATE ${OPENRTX_ROOT}/openrtx/src/core/dtmf.c)
 target_sources(app PRIVATE ${OPENRTX_ROOT}/openrtx/src/core/startup_sound.c)
 
-# AI noise reduction of FM audio (CONFIG_NOISE_REDUCTION): RNNoise, built
-# for speed, as it runs in real time on the audio worker
-set(RNNOISE_SOURCES
-    ${OPENRTX_ROOT}/lib/rnnoise/src/denoise.c
-    ${OPENRTX_ROOT}/lib/rnnoise/src/rnn.c
-    ${OPENRTX_ROOT}/lib/rnnoise/src/rnn_data.c
-    ${OPENRTX_ROOT}/lib/rnnoise/src/pitch.c
-    ${OPENRTX_ROOT}/lib/rnnoise/src/kiss_fft.c
-    ${OPENRTX_ROOT}/lib/rnnoise/src/celt_lpc.c
-)
-target_sources(app PRIVATE ${RNNOISE_SOURCES})
-set_source_files_properties(${RNNOISE_SOURCES} PROPERTIES
-    COMPILE_OPTIONS "-O2;-w")
-target_include_directories(app PRIVATE ${OPENRTX_ROOT}/lib/rnnoise/include)
+if(C62_DMR)
+  target_sources(app PRIVATE
+    ${OPENRTX_ROOT}/openrtx/src/protocols/DMR/DmrFec.c
+    ${OPENRTX_ROOT}/openrtx/src/protocols/DMR/DmrDemod.c
+    ${OPENRTX_ROOT}/openrtx/src/protocols/DMR/DmrLink.c
+    ${OPENRTX_ROOT}/openrtx/src/protocols/DMR/DmrStatus.c
+    ${OPENRTX_ROOT}/openrtx/src/protocols/DMR/DmrVoice.c
+    ${OPENRTX_ROOT}/openrtx/src/protocols/DMR/DmrSpeech.c
+    ${OPENRTX_ROOT}/openrtx/src/protocols/DMR/DmrCrypt.c
+    ${OPENRTX_ROOT}/openrtx/src/rtx/OpMode_DMR.cpp)
+  target_compile_definitions(app PRIVATE CONFIG_DMR_RX)
+  if(C62_DMR_TX)
+    target_sources(app PRIVATE
+      ${OPENRTX_ROOT}/openrtx/src/protocols/DMR/DmrTx.c
+      ${OPENRTX_ROOT}/openrtx/src/protocols/DMR/DmrMod.c)
+    target_compile_definitions(app PRIVATE CONFIG_DMR_TX
+      C62_DMR_TX_SRC=${C62_DMR_TX_SRC} C62_DMR_TX_TG=${C62_DMR_TX_TG})
+  endif()
+  if(C62_DMR_VOICE)
+    # mbelib-neo's AMBE+2 decoder and the FFT it uses (lib/mbelib-neo/
+    # README.OpenRTX): built for speed, its allocations and its large cache
+    # in PSRAM
+    set(MBELIB_NEO ${OPENRTX_ROOT}/lib/mbelib-neo)
+    set(MBELIB_SOURCES
+        ${MBELIB_NEO}/src/core/mbelib.c
+        ${MBELIB_NEO}/src/core/mbe_voiced.c
+        ${MBELIB_NEO}/src/core/mbe_pcm_convert.c
+        ${MBELIB_NEO}/src/core/mbe_adaptive.c
+        ${MBELIB_NEO}/src/core/mbe_subframe.c
+        ${MBELIB_NEO}/src/core/mbe_unvoiced_fft.c
+        ${MBELIB_NEO}/src/core/mbe_cpu.c
+        ${MBELIB_NEO}/src/ambe/ambe3600x2450.c
+        ${MBELIB_NEO}/src/ambe/ambe3600x2400.c
+        ${MBELIB_NEO}/src/ambe/ambe_common.c
+        ${MBELIB_NEO}/src/ecc/ecc.c
+        ${MBELIB_NEO}/src/ecc/ecc_const.c
+        ${MBELIB_NEO}/src/ecc/ecc_soft.c
+        ${MBELIB_NEO}/src/ecc/ecc_soft_search.c
+        ${MBELIB_NEO}/src/imbe/imbe7200x4400.c
+        ${MBELIB_NEO}/pffft/src/pffft.c
+        ${MBELIB_NEO}/pffft/src/pffft_common.c
+        ${MBELIB_NEO}/openrtx_alloc.c
+    )
+    # With DMR transmit, its AMBE+2 encoder too: speech in the calls sent
+    if(C62_DMR_TX)
+      list(APPEND MBELIB_SOURCES
+          ${MBELIB_NEO}/src/ambe/ambe3600x2450_enc.c
+          ${MBELIB_NEO}/src/ambe/ambe3600x2400_enc.c
+          ${MBELIB_NEO}/src/ambe/ambe_encoder.c
+          ${MBELIB_NEO}/src/ambe/ambe_enc_search.c
+          ${MBELIB_NEO}/src/core/mbe_encoder.c
+          ${MBELIB_NEO}/src/core/mbe_speech_analysis.c
+          ${MBELIB_NEO}/src/core/mbe_tone_detect.c
+          ${MBELIB_NEO}/src/core/mbe_tone_fit.c)
+    endif()
+    # A library of its own, so that its options apply to its sources only;
+    # with the Zephyr compiler flags, as libtetra
+    add_library(mbelib_neo STATIC ${MBELIB_SOURCES})
+    target_compile_options(mbelib_neo PRIVATE
+      $<TARGET_PROPERTY:zephyr_interface,INTERFACE_COMPILE_OPTIONS>
+      -O2 -w -include ${MBELIB_NEO}/openrtx_alloc.h)
+    target_compile_definitions(mbelib_neo PRIVATE
+      $<TARGET_PROPERTY:zephyr_interface,INTERFACE_COMPILE_DEFINITIONS>
+      MBE_OPENRTX MBE_STATIC PFFFT_STATIC_DEFINE PFFFT_SIMD_DISABLE=1)
+    target_include_directories(mbelib_neo PRIVATE
+      $<TARGET_PROPERTY:zephyr_interface,INTERFACE_INCLUDE_DIRECTORIES>
+      ${MBELIB_NEO}/include
+      ${MBELIB_NEO}/src/internal
+      ${MBELIB_NEO}/pffft/include
+      ${MBELIB_NEO}/pffft/include/pffft
+      ${MBELIB_NEO}/pffft/src)
+    target_include_directories(mbelib_neo SYSTEM PRIVATE
+      $<TARGET_PROPERTY:zephyr_interface,INTERFACE_SYSTEM_INCLUDE_DIRECTORIES>)
+    target_link_libraries(app PRIVATE mbelib_neo)
+    target_include_directories(app PRIVATE ${MBELIB_NEO}/include)
+    target_compile_definitions(app PRIVATE MBE_STATIC)
+    target_compile_definitions(app PRIVATE CONFIG_DMR_VOICE)
+    if(C62_DMR_TX)
+      target_compile_definitions(mbelib_neo PRIVATE MBE_OPENRTX_ENCODER)
+      target_sources(app PRIVATE
+        ${OPENRTX_ROOT}/openrtx/src/protocols/DMR/DmrTxVoice.c)
+      target_compile_definitions(app PRIVATE CONFIG_DMR_TX_VOICE)
+    endif()
+  endif()
+endif()
 
 # Channels and TETRA names come from the channel list image in flash
 target_sources(app PRIVATE
@@ -263,7 +353,8 @@ if(C62_CHANNELS)
   add_custom_target(c62_channels ALL DEPENDS ${C62_CHANNELS_BIN})
 endif()
 
-message(STATUS "C62: wide RX ${C62_WIDE_RX}, TETRA ${C62_TETRA} "
+message(STATUS "C62: wide RX ${C62_WIDE_RX}, DMR ${C62_DMR} "
+               "(voice ${C62_DMR_VOICE}, tx ${C62_DMR_TX}), TETRA ${C62_TETRA} "
                "(speech ${C62_TETRA_SPEECH}, follow ${C62_TETRA_FOLLOW}, "
                "roam ${C62_TETRA_ROAM}), REG_43 sweep ${C62_REG43_SWEEP}, "
                "baseband dump ${C62_BASEBAND_DUMP} "

@@ -42,6 +42,7 @@
 #include "protocols/TETRA/TetraCalls.h"
 #include "protocols/TETRA/TetraIds.h"
 #include "protocols/TETRA/TetraStatus.h"
+#include "protocols/DMR/DmrStatus.h"
 #include "core/settings.h"
 #include "core/fast_copy.h"
 #include "core/spectrum.h"
@@ -82,6 +83,7 @@ void _ui_drawTetraActivity(ui_state_t *ui_state);
 void _ui_drawTetraActivityDetail(ui_state_t *ui_state);
 void _ui_drawTetraMessage(ui_state_t *ui_state);
 void _ui_drawSettingsMemory(ui_state_t *ui_state);
+void _ui_drawDmrRecent(ui_state_t *ui_state);
 
 /* Menus, ui_menu.c */
 void _ui_drawMenuTop(ui_state_t *ui_state);
@@ -92,6 +94,7 @@ void _ui_drawSettingsM17(ui_state_t *ui_state);
 void _ui_drawSettingsFM(ui_state_t *ui_state);
 void _ui_drawSettingsAccessibility(ui_state_t *ui_state);
 void _ui_drawSettingsTetra(ui_state_t *ui_state);
+void _ui_drawSettingsDmr(ui_state_t *ui_state);
 void _ui_drawSettingsReset2Defaults(ui_state_t *ui_state);
 void _ui_drawMenuInfo(ui_state_t *ui_state);
 void _ui_drawMenuAbout(ui_state_t *ui_state);
@@ -198,14 +201,6 @@ bool memch_read(uint16_t slot, channel_t *ch)
 void fastCopy_get(struct fastCopyResult *out)
 {
     *out = fastCopy;
-}
-
-/* AI noise reduction: its load, as measured on the radio */
-uint8_t audio_getNoiseReductionLoad(bool *overload)
-{
-    if (overload != NULL)
-        *overload = false;
-    return 27;
 }
 
 /* TETRA messages: a few, as on the network */
@@ -616,7 +611,8 @@ enum screen {
     SCREEN_MESSAGES,
     SCREEN_MESSAGE,
     SCREEN_VFO_INPUT,
-    SCREEN_NONE
+    SCREEN_NONE,
+    SCREEN_DMR_RECENT
 };
 
 /* Shown on the next VFO input scenes: digits typed, and their frequency */
@@ -682,6 +678,8 @@ static void draw(const char *name, enum screen screen)
     } else if (screen == SCREEN_BCAST) {
         strcpy(ui.bcast_digits, bcastDigits);
         _ui_drawBcast(&ui);
+    } else if (screen == SCREEN_DMR_RECENT) {
+        _ui_drawDmrRecent(&ui);
     } else
         _ui_drawMainVFO(&ui);
     if (replay.playing)
@@ -992,10 +990,8 @@ static void fmScenes(void)
     scene("fm-3-repeater-memory", true);
     /* VOX on: VOX in amber on line 1, here the longest line 1 */
     last_state.settings.voxLevel = 5;
-    last_state.settings.nrRx = 5;
     scene("fm-9-vox-repeater", true);
     last_state.settings.voxLevel = 0;
-    last_state.settings.nrRx = 0;
     fmRxOpen = false;
 
     pttStatus = true;
@@ -1104,6 +1100,104 @@ static void fmScenes(void)
     fmRxOpen = false;
     memset(&bcast, 0, sizeof(bcast));
     last_state.settings.bcastPreset[2] = 0;
+
+    last_state.channel = saved;
+    strcpy(last_state.channel.name, savedName);
+    last_state.rssi = -85;
+}
+
+/** A DMR receiver event at a time */
+static void dmrEvent(const struct dmrEvent *ev, long long at)
+{
+    dmrStatus_onEvent(ev, at);
+}
+
+static void dmrCallEvent(enum dmrCallWhat what, uint8_t slot, uint32_t dst,
+                         uint32_t src, bool group, bool late, bool enc,
+                         long long at)
+{
+    struct dmrEvent ev;
+    memset(&ev, 0, sizeof(ev));
+    ev.type = DMR_EV_CALL;
+    ev.u.call.what = what;
+    ev.u.call.call.slot = slot;
+    ev.u.call.call.colourCode = 1;
+    ev.u.call.call.ids = (dst != 0);
+    ev.u.call.call.group = group;
+    ev.u.call.call.dst = dst;
+    ev.u.call.call.src = src;
+    ev.u.call.call.lateEntry = late;
+    ev.u.call.call.encrypted = enc;
+    dmrEvent(&ev, at);
+}
+
+/**
+ * DMR: listening, a repeater idle, a group call, a private call joined
+ * late, encrypted, after the calls, and the recent calls.
+ */
+static void dmrScenes(void)
+{
+    channel_t saved = last_state.channel;
+    char savedName[sizeof(last_state.channel.name)];
+    struct dmrEvent ev;
+
+    strcpy(savedName, last_state.channel.name);
+    last_state.channel.mode = OPMODE_DMR;
+    last_state.channel.rx_frequency = 443850000;
+    last_state.channel.tx_frequency = 448850000;
+    strcpy(last_state.channel.name, "DMR Rptr");
+    last_state.channel_index = 6;
+
+    dmrStatus_reset(443850000);
+    last_state.rssi = -127;
+    scene("dmr-1-listening", false);
+
+    memset(&ev, 0, sizeof(ev));
+    ev.type = DMR_EV_LOCK;
+    ev.u.lock.locked = true;
+    ev.u.lock.sync = DMR_SYNC_BS;
+    dmrEvent(&ev, now - 20000);
+    memset(&ev, 0, sizeof(ev));
+    ev.type = DMR_EV_DATA;
+    ev.u.data.slot = 1;
+    ev.u.data.colourCode = 1;
+    ev.u.data.dataType = DMR_DT_IDLE;
+    dmrEvent(&ev, now - 100);
+    dmrStatus_setDemod(0.08f, false, 1200, 3);
+    last_state.rssi = -88;
+    scene("dmr-2-idle", false);
+    scene("dmr-2b-idle-memory", true);
+
+    dmrCallEvent(DMR_CALL_START, 1, 3020, 3021234, true, false, false,
+                 now - 14000);
+    scene("dmr-3-group-call", false);
+    dmrCallEvent(DMR_CALL_END, 1, 3020, 3021234, true, false, false,
+                 now - 9000);
+
+    dmrCallEvent(DMR_CALL_START, 2, 3027001, 3029999, false, true, false,
+                 now - 5000);
+    scene("dmr-4-private-late", true);
+    dmrCallEvent(DMR_CALL_END, 2, 3027001, 3029999, false, true, false,
+                 now - 4500);
+
+    dmrCallEvent(DMR_CALL_START, 1, 91, 2345678, true, false, true, now - 2000);
+    scene("dmr-5-encrypted", false);
+    dmrCallEvent(DMR_CALL_END, 1, 91, 2345678, true, false, true, now - 61000);
+
+    scene("dmr-6-last-heard", false);
+    draw("dmr-7-recent", SCREEN_DMR_RECENT);
+
+    /* Transmitting: the talkgroup called, as whom, where, for how long */
+    pttStatus = true;
+    scene("dmr-9-transmitting", true);
+    scene("dmr-9b-transmitting-vfo", false);
+    pttStatus = false;
+
+    last_state.settings.dmrSlotFilter = 1;
+    last_state.settings.dmrColourCode = 2;
+    scene("dmr-8-filters", false);
+    last_state.settings.dmrSlotFilter = 0;
+    last_state.settings.dmrColourCode = 0;
 
     last_state.channel = saved;
     strcpy(last_state.channel.name, savedName);
@@ -1250,6 +1344,10 @@ static void menuScenes(void)
     menu("menu-02-top-field-test", _ui_drawMenuTop, M_FIELD_TEST);
     menu("menu-03-settings", _ui_drawMenuSettings, 0);
     menu("menu-04-display", _ui_drawSettingsDisplay, 0);
+    /* The display dimmed after 15 s, the dim timer selected */
+    last_state.settings.dimTimer = TIMER_15S;
+    menu("menu-04b-display-dim", _ui_drawSettingsDisplay, D_DIM_TIMER);
+    last_state.settings.dimTimer = TIMER_OFF;
     menu("menu-05-radio", _ui_drawSettingsRadio, 0);
     menu("menu-06-m17", _ui_drawSettingsM17, 0);
     /* FM settings on a repeater channel with a tone */
@@ -1260,8 +1358,6 @@ static void menuScenes(void)
     last_state.channel.fm.txToneEn = 1;
     last_state.channel.fm.rxToneEn = 0;
     menu("menu-07-fm", _ui_drawSettingsFM, 0);
-    last_state.settings.nrRx = 5;
-    last_state.settings.nrTx = 3;
     menu("menu-07b-fm-end", _ui_drawSettingsFM, settings_fm_num - 1);
     /* Long names and values: the value goes smaller, they never overlap */
     last_state.settings.rogerBeep = 8;
@@ -1269,8 +1365,6 @@ static void menuScenes(void)
     menu("menu-07h-fm-roger", _ui_drawSettingsFM, 7);
     last_state.settings.rogerBeep = 0;
     last_state.settings.talkPermit = 0;
-    last_state.settings.nrRx = 0;
-    last_state.settings.nrTx = 0;
     last_state.channel.rxDcs = 1;
     last_state.channel.rxDcsInv = 1;
     last_state.channel.fm.rxTone = 103;
@@ -1286,6 +1380,7 @@ static void menuScenes(void)
     menu("menu-07e-memory", _ui_drawSettingsMemory, 0);
     menu("menu-07f-memory-save", memorySaved, 1);
     menu("menu-07g-memory-name", memoryNaming, 0);
+    menu("menu-08c-dmr", _ui_drawSettingsDmr, 0);
     menu("menu-09-reset", _ui_drawSettingsReset2Defaults, 0);
     menu("menu-09m-activity", activityList, 0);
     menu("menu-09n-activity-detail", activityDetail, 0);
@@ -1412,6 +1507,7 @@ int main(int argc, char *argv[])
     tetraScenes(mcc, mnc, (uint32_t)group, (uint32_t)talker);
     fmScenes();
     m17Scenes();
+    dmrScenes();
     menuScenes();
     if (tetraIds_filterCount() > 1)
         filterScenes();

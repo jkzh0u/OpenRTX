@@ -87,9 +87,28 @@ typedef struct
 #ifdef CONFIG_DTMF
     uint8_t txHash1750;           // # while transmitting: 0 DTMF #, 1 1750 Hz
 #endif
-#ifdef CONFIG_NOISE_REDUCTION
-    uint8_t nrRx;                 // FM AI noise reduction, received, 0 off
-    uint8_t nrTx;                 // FM AI noise reduction, microphone, 0 off
+#ifdef CONFIG_SETTINGS_NR_GAP
+    /* Were the AI noise reduction levels (removed): kept, unused, so that
+     * the settings stored after them stay in place */
+    uint8_t _nrReserved[2];
+#endif
+#ifdef CONFIG_DMR_RX
+    /* Zero means show all, as for the TETRA fields */
+    uint8_t dmrSlotFilter    : 2,  // DMR timeslot shown: 0 both, 1 or 2
+            _dmrReserved     : 6;
+    uint8_t dmrColourCode;        // DMR colour code shown: 0 any, else CC + 1
+#endif
+    uint8_t dimTimer;             // Dim the display after, display_timer_t;
+                                  // zero (off) in settings stored before it
+#ifdef CONFIG_DMR_TX
+    /* DMR transmission. Zero means the default, as for the TETRA fields */
+    uint8_t  dmrTxCc;             // Colour code sent + 1, 0 for CC1
+    uint32_t dmrTxTg;             // Talkgroup called, 0 the built-in one
+    uint32_t dmrTxId;             // This radio's ID, 0 the built-in one
+    uint8_t  dmrTalkPermit;       // Talk permit tone style, 0 off
+    uint8_t  dmrRogerBeep;        // Roger beep style, 0 off
+    uint8_t  dmrVoxLevel;         // VOX level, 0 off (core/vox.h)
+    uint8_t  dmrVoxDelay;         // VOX hang time, index (core/vox.h)
 #endif
 }
 __attribute__((packed)) settings_t;
@@ -148,9 +167,23 @@ static const settings_t default_settings =
 #ifdef CONFIG_DTMF
     0,                            // # sends DTMF # while transmitting
 #endif
-#ifdef CONFIG_NOISE_REDUCTION
-    0,                            // No noise reduction on received audio
-    0,                            // No noise reduction on the microphone
+#ifdef CONFIG_SETTINGS_NR_GAP
+    { 0 },                        // not used
+#endif
+#ifdef CONFIG_DMR_RX
+    0,                            // Both timeslots
+    0,                            // not used
+    0,                            // Any colour code
+#endif
+    TIMER_OFF,                    // Display never dimmed
+#ifdef CONFIG_DMR_TX
+    0,                            // DMR colour code 1
+    0,                            // DMR built-in talkgroup
+    0,                            // DMR built-in ID
+    0,                            // DMR no talk permit tone
+    0,                            // DMR no roger beep
+    0,                            // DMR VOX off
+    1,                            // DMR VOX hang time 1 s
 #endif
 };
 

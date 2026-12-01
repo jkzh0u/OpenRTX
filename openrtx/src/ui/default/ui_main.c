@@ -21,6 +21,7 @@
 #include "protocols/TETRA/TetraActivity.h"
 #include "protocols/TETRA/TetraStatus.h"
 #include "protocols/TETRA/TetraCallRec.h"
+#include "protocols/TETRA/TetraSpeech.h"
 
 /* An SDS text stays on the main screen this long */
 #define TETRA_SDS_SHOW_MS 30000
@@ -1403,7 +1404,10 @@ uint32_t _ui_tetraHoldCandidate(void)
 }
 
 /**
- * @return true while a TETRA call is shown: the screen stays on.
+ * @return true while a TETRA call is heard: the screen stays on (and the dim
+ * and standby timers start again). Only a call whose speech plays: on a busy
+ * network the calls filtered out come every few seconds, and the screen
+ * never dimmed or went to sleep.
  */
 bool _ui_tetraCallActive(void)
 {
@@ -1412,7 +1416,11 @@ bool _ui_tetraCallActive(void)
     if (last_state.channel.mode != OPMODE_TETRA)
         return false;
     tetra_getStatus(&ts);
+#ifdef CONFIG_TETRA_SPEECH
+    return _ui_tetraCallShown(&ts) && tetraSpeech_playing();
+#else
     return _ui_tetraCallShown(&ts);
+#endif
 }
 
 /**
@@ -2208,9 +2216,12 @@ extern void _ui_drawFmMain(ui_state_t *ui_state, bool memory);
 extern void _ui_drawM17Main(ui_state_t *ui_state, bool memory);
 #endif
 #endif
+#ifdef CONFIG_DMR_RX
+extern void _ui_drawDmrMain(ui_state_t *ui_state, bool memory);
+#endif
 
 /**
- * Main screens drawn by ui_modes.c: FM, and M17 with it.
+ * Main screens drawn by ui_modes.c: FM, M17 and DMR.
  *
  * @return true if drawn.
  */
@@ -2221,6 +2232,11 @@ static bool _ui_drawModeMain(ui_state_t *ui_state, bool memory)
         #ifdef CONFIG_UI_FM_SCREEN
         case OPMODE_FM:
             _ui_drawFmMain(ui_state, memory);
+            return true;
+        #endif
+        #ifdef CONFIG_DMR_RX
+        case OPMODE_DMR:
+            _ui_drawDmrMain(ui_state, memory);
             return true;
         #endif
         #if defined(CONFIG_UI_FM_SCREEN) && defined(CONFIG_M17)

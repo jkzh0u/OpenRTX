@@ -72,7 +72,9 @@ enum uiScreen
     TETRA_MESSAGE,
     TETRA_ACTIVITY,
     TETRA_ACTIVITY_DETAIL,
-    SELF_TEST
+    SELF_TEST,
+    DMR_RECENT,
+    SETTINGS_DMR
 };
 
 /* FM scan: what it does after stopping on a signal (settings.scanResume) */
@@ -141,6 +143,9 @@ enum settingsItems
 #ifdef CONFIG_TETRA
     S_TETRA,
 #endif
+#ifdef CONFIG_DMR_RX
+    S_DMR,
+#endif
     S_ACCESSIBILITY,
     S_RESET2DEFAULTS,
 };
@@ -160,6 +165,7 @@ enum displayItems
     D_CONTRAST,
 #endif
     D_TIMER,
+    D_DIM_TIMER,
     D_BATTERY
 };
 
@@ -243,14 +249,32 @@ enum settingsFMItems
     FM_VOX,
     FM_VOX_DELAY,
 #endif
-#ifdef CONFIG_NOISE_REDUCTION
-    FM_NR_RX,
-    FM_NR_TX,
-#endif
 #ifdef CONFIG_DTMF
     FM_TX_HASH,
 #endif
 };
+
+#ifdef CONFIG_DMR_RX
+enum settingsDmrItems
+{
+    DMR_TIMESLOT = 0,
+    DMR_COLOUR_CODE,
+#ifdef CONFIG_DMR_TX
+    DMR_TX_CC,
+    DMR_TX_TG,
+    DMR_TX_ID,
+    DMR_POWER,
+#ifdef CONFIG_ROGER_BEEP
+    DMR_TALK_PERMIT,
+    DMR_ROGER_BEEP,
+#endif
+#ifdef CONFIG_VOX
+    DMR_VOX,
+    DMR_VOX_DELAY,
+#endif
+#endif
+};
+#endif
 
 /**
  * Struct containing a set of positions and sizes that get
@@ -515,6 +539,10 @@ extern const char * settings_accessibility_items[];
 #ifdef CONFIG_TETRA
 extern const char *settings_tetra_items[];
 extern const uint8_t settings_tetra_num;
+#endif
+#ifdef CONFIG_DMR_RX
+extern const char *settings_dmr_items[];
+extern const uint8_t settings_dmr_num;
 #endif
 extern const char *backup_restore_items[];
 

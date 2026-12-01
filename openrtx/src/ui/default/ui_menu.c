@@ -12,6 +12,9 @@
 #include "ui/ui_default.h"
 #include "core/roger_beep.h"
 #include "core/vox.h"
+#ifdef CONFIG_DMR_TX
+#include "protocols/DMR/DmrTx.h"
+#endif
 #include "protocols/TETRA/TetraCallRec.h"
 #include "interfaces/audio.h"
 #ifdef CONFIG_MEMCH
@@ -334,6 +337,10 @@ int _ui_getDisplayValueName(char *buf, uint8_t max_len, uint8_t index)
         case D_TIMER:
             sniprintf(buf, max_len, "%s",
                      display_timer_values[last_state.settings.display_timer]);
+            return 0;
+        case D_DIM_TIMER:
+            sniprintf(buf, max_len, "%s",
+                     display_timer_values[last_state.settings.dimTimer]);
             return 0;
         case D_BATTERY:
             sniprintf(buf, max_len, "%s",
@@ -875,14 +882,6 @@ static void _ui_drawSelfTestLive(ui_state_t *ui_state, point_t pos)
                      ptt ? "pressed" : "up");
     pos.y += layout.menu_h;
 
-#ifdef CONFIG_NOISE_REDUCTION
-    bool overload = false;
-    uint8_t load = audio_getNoiseReductionLoad(&overload);
-    snprintf(v, sizeof(v), "%u%%%s", load, overload ? " over" : "");
-    _ui_selfTestLine(pos, "AI load", overload ? stFail : color_white, v);
-    pos.y += layout.menu_h;
-#endif
-
     snprintf(v, sizeof(v), "%lu:%02lu:%02lu", (unsigned long)(s / 3600),
              (unsigned long)(s / 60 % 60), (unsigned long)(s % 60));
     _ui_selfTestLine(pos, "Uptime", color_white, v);
@@ -1077,26 +1076,6 @@ int _ui_getFMValueName(char* buf, uint8_t max_len, uint8_t index)
             sniprintf(buf, max_len, "%s",
                       last_state.settings.txHash1750 ? "1750 Hz" : "DTMF #");
             break;
-#endif
-
-#ifdef CONFIG_NOISE_REDUCTION
-        case FM_NR_RX:
-        case FM_NR_TX: {
-            uint8_t level = (index == FM_NR_RX) ? last_state.settings.nrRx
-                                                : last_state.settings.nrTx;
-            bool overload = false;
-            uint8_t load = audio_getNoiseReductionLoad(&overload);
-            if (level == 0)
-                sniprintf(buf, max_len, "%s", currentLanguage->off);
-            else if (overload)
-                sniprintf(buf, max_len, "%u slow", level);
-            else if (load > 0)
-                // %%%% for a %: the menu prints the value as a format
-                sniprintf(buf, max_len, "%u  %u%%%%", level, load);
-            else
-                sniprintf(buf, max_len, "%u", level);
-            break;
-        }
 #endif
 
 #ifdef CONFIG_VOX
@@ -1323,6 +1302,88 @@ int _ui_getTetraValueName(char *buf, uint8_t max_len, uint8_t index)
             break;
     }
     sniprintf(buf, max_len, "%s", on ? currentLanguage->on : currentLanguage->off);
+    return 0;
+}
+#endif
+
+#ifdef CONFIG_DMR_RX
+int _ui_getDmrEntryName(char *buf, uint8_t max_len, uint8_t index)
+{
+    if(index >= settings_dmr_num) return -1;
+    sniprintf(buf, max_len, "%s", settings_dmr_items[index]);
+    return 0;
+}
+
+int _ui_getDmrValueName(char *buf, uint8_t max_len, uint8_t index)
+{
+    if(index >= settings_dmr_num) return -1;
+    switch(index)
+    {
+        case DMR_TIMESLOT:
+            if(last_state.settings.dmrSlotFilter == 0)
+                sniprintf(buf, max_len, "Both");
+            else
+                sniprintf(buf, max_len, "TS%u",
+                          last_state.settings.dmrSlotFilter);
+            break;
+        case DMR_COLOUR_CODE:
+            if(last_state.settings.dmrColourCode == 0)
+                sniprintf(buf, max_len, "Any");
+            else
+                sniprintf(buf, max_len, "%u",
+                          last_state.settings.dmrColourCode - 1);
+            break;
+#ifdef CONFIG_DMR_TX
+        case DMR_TX_CC:
+            sniprintf(buf, max_len, "%u",
+                      dmrTx_colourCode(last_state.settings.dmrTxCc));
+            break;
+        case DMR_TX_TG:
+            sniprintf(buf, max_len, "%lu", (unsigned long)
+                      dmrTx_talkgroup(last_state.settings.dmrTxTg));
+            break;
+        case DMR_TX_ID:
+            sniprintf(buf, max_len, "%lu", (unsigned long)
+                      dmrTx_radioId(last_state.settings.dmrTxId));
+            break;
+        case DMR_POWER: {
+            uint32_t p = last_state.channel.power;
+            if (p % 1000 == 0)
+                sniprintf(buf, max_len, "%lu W", (unsigned long)(p / 1000));
+            else
+                sniprintf(buf, max_len, "%lu.%lu W", (unsigned long)(p / 1000),
+                          (unsigned long)(p % 1000 / 100));
+            break;
+        }
+#ifdef CONFIG_ROGER_BEEP
+        case DMR_TALK_PERMIT:
+            sniprintf(buf, max_len, "%s",
+                      talkPermit_name(last_state.settings.dmrTalkPermit));
+            break;
+        case DMR_ROGER_BEEP:
+            sniprintf(buf, max_len, "%s",
+                      rogerBeep_name(last_state.settings.dmrRogerBeep));
+            break;
+#endif
+#ifdef CONFIG_VOX
+        case DMR_VOX:
+            if (last_state.settings.dmrVoxLevel == 0)
+                sniprintf(buf, max_len, "%s", currentLanguage->off);
+            else
+                sniprintf(buf, max_len, "%u", last_state.settings.dmrVoxLevel);
+            break;
+        case DMR_VOX_DELAY: {
+            uint32_t ms = vox_hangMs(last_state.settings.dmrVoxDelay);
+            if (ms % 1000 == 0)
+                sniprintf(buf, max_len, "%lu s", (unsigned long)(ms / 1000));
+            else
+                sniprintf(buf, max_len, "%lu.%lu s", (unsigned long)(ms / 1000),
+                          (unsigned long)(ms % 1000 / 100));
+            break;
+        }
+#endif
+#endif
+    }
     return 0;
 }
 #endif
@@ -1883,6 +1944,16 @@ void _ui_drawSettingsTetra(ui_state_t* ui_state)
 }
 #endif
 
+#ifdef CONFIG_DMR_RX
+void _ui_drawSettingsDmr(ui_state_t* ui_state)
+{
+    gfx_clearScreen();
+    gfx_print(layout.top_pos, layout.top_font, TEXT_ALIGN_CENTER,
+              color_white, "DMR");
+    _ui_drawMenuListValue(ui_state, ui_state->menu_selected,
+                          _ui_getDmrEntryName, _ui_getDmrValueName);
+}
+#endif
 
 void _ui_drawSettingsReset2Defaults(ui_state_t* ui_state)
 {

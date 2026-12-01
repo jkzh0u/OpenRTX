@@ -156,11 +156,12 @@ static uint16_t fmFields[ARRAY_SIZE(m17Fields)];
 
 /**
  * Digital modes receive through the flat, wide M17 audio path: M17, and
- * TETRA (receive only).
+ * TETRA and DMR (receive only).
  */
 static bool flatMode(enum opmode mode)
 {
-    return (mode == OPMODE_M17) || (mode == OPMODE_TETRA);
+    return (mode == OPMODE_M17) || (mode == OPMODE_TETRA)
+        || (mode == OPMODE_DMR);
 }
 
 /**
@@ -369,6 +370,14 @@ void radio_enableTx()
 {
     if (config->txDisable == 1 || radioMode == OPMODE_TETRA)
         return;
+        /*
+     * DMR transmits only in the transmit test build (C62_DMR_TX), whose mode
+     * keys up only on the frequencies in C62_DMR_TX_BANDS (OpMode_DMR.cpp)
+     */
+#ifndef CONFIG_DMR_TX
+    if (radioMode == OPMODE_DMR)
+        return;
+#endif
 
     gpioDev_clear(&c62_bk4819_gpio, GPIO_VHF_RX_LNA);
     gpioDev_clear(&c62_bk4819_gpio, GPIO_UHF_RX_LNA);
