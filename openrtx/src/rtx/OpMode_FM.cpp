@@ -15,6 +15,7 @@
 #include "core/vox.h"
 #include "core/bcast.h"
 #include "core/dtmf.h"
+#include "core/replay.h"
 #include "interfaces/audio.h"
 #include "core/audio_path.h"
 #include "core/audio_stream.h"
@@ -361,6 +362,18 @@ void OpMode_FM::update(rtxStatus_t *const status, const bool newCfg)
     #ifdef CONFIG_REPLAY
     // Instant replay keeps what is heard of the channel
     audio_setRxRecord(sqlOpen && (status->opStatus == RX));
+    /* What it is, for the call history: the channel or the frequency */
+    static bool tagged;
+    if(sqlOpen && (status->opStatus == RX) && !tagged)
+    {
+        struct replayTag tag;
+        memset(&tag, 0, sizeof(tag));
+        tag.mode = OPMODE_FM;
+        tag.hz = status->rxFrequency;
+        strncpy(tag.channel, state.channel.name, sizeof(tag.channel) - 1);
+        replay_setTag(&tag);
+    }
+    tagged = sqlOpen && (status->opStatus == RX);
     #endif
 
 

@@ -53,6 +53,12 @@ void dmrSpeech_burstCrypt(uint8_t slot, const uint8_t *bits, const uint8_t *key,
                           uint32_t mi, uint8_t pos);
 
 /**
+ * Sound the emergency alarm on the speaker: a siren for three seconds, over
+ * the speech if any (an emergency call heard).
+ */
+void dmrSpeech_alert(void);
+
+/**
  * Statistics, for the log.
  *
  * @param frames: AMBE frames queued.

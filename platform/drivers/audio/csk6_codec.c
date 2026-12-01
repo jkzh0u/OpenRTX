@@ -402,6 +402,8 @@ static void apply_routes(void)
 static volatile bool rec_on;
 static int32_t rec_sum;
 static unsigned int rec_phase;
+/* OPMODE_FM of rtx/rtx.h, whose enum clashes with this driver's states */
+#define REC_MODE_FM 1
 static int16_t rec_buf[REC_BLOCK];
 static size_t rec_fill;
 
@@ -414,7 +416,7 @@ static void rec_sample(int16_t sample)
     rec_sum = 0;
     rec_phase = 0;
     if (rec_fill == REC_BLOCK) {
-        replay_record(rec_buf, rec_fill);
+        replay_record(REC_MODE_FM, rec_buf, rec_fill);
         rec_fill = 0;
     }
 }

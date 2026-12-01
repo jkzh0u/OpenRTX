@@ -33,6 +33,7 @@
 #include "protocols/DMR/DmrSpeech.h"
 #include "protocols/DMR/DmrStatus.h"
 #include "core/state.h"
+#include "core/replay.h"
 #ifdef CONFIG_CHLIST
 #include "core/chlist.h"
 #endif
@@ -233,6 +234,40 @@ static uint32_t rxHz;
 
 /* An encrypted call's privacy logged, for each timeslot (index 0 to 2) */
 static bool privacyLogged[3];
+/* An emergency call's alarm sounded, for each timeslot */
+static bool emergencyAlerted[3];
+
+/**
+ * A call started or was named: what it is, for the call history, and the
+ * alarm once for an emergency call.
+ */
+static void callSeen(const struct dmrEvent *ev)
+{
+    const struct dmrCall *c = &ev->u.call.call;
+    if (c->slot > 2)
+        return;
+
+#ifdef CONFIG_REPLAY
+    struct replayTag tag;
+    memset(&tag, 0, sizeof(tag));
+    tag.mode = OPMODE_DMR;
+    tag.hz = rxHz;
+    strncpy(tag.channel, state.channel.name, sizeof(tag.channel) - 1);
+    tag.ids = c->ids;
+    tag.group = c->group;
+    tag.src = c->src;
+    tag.dst = c->dst;
+    replay_setTag(&tag);
+#endif
+
+    if (c->ids && (c->options & DMR_OPT_EMERGENCY)
+        && !emergencyAlerted[c->slot]) {
+        emergencyAlerted[c->slot] = true;
+        DLOG("dmr TS%u emergency call from %lu", c->slot,
+             (unsigned long)c->src);
+        dmrSpeech_alert();
+    }
+}
 
 /**
  * Log an encrypted call's privacy once: what its PI header says, and
@@ -270,10 +305,15 @@ static void onEvent(void *user, const struct dmrEvent *ev)
                 DLOG("dmr lock lost");
             break;
         case DMR_EV_CALL:
-            if (ev->u.call.what != DMR_CALL_UPDATE && ev->u.call.call.slot <= 2)
+            if (ev->u.call.what != DMR_CALL_UPDATE
+                && ev->u.call.call.slot <= 2) {
                 privacyLogged[ev->u.call.call.slot] = false;
+                emergencyAlerted[ev->u.call.call.slot] = false;
+            }
             if (wanted)
                 logCall(ev);
+            if (wanted && ev->u.call.what != DMR_CALL_END)
+                callSeen(ev);
             break;
         case DMR_EV_VOICE: {
             if (!wanted)

@@ -16,6 +16,7 @@
 #include <mbelib-neo/mbelib.h>
 #include "core/audio_path.h"
 #include "core/audio_stream.h"
+#include "rtx/rtx.h"
 #include "core/replay.h"
 #include "interfaces/delays.h"
 #include "interfaces/platform.h"
@@ -198,6 +199,48 @@ static void decode(struct frame *fr, stream_sample_t *out)
 /**
  * Play queued speech until a second of silence, then release the speaker.
  */
+/*
+ * The emergency alarm (dmrSpeech_alert()): a two-tone siren mixed into the
+ * speaker, 960 then 640 Hz, a quarter of a second each, for three seconds
+ */
+#define ALERT_FRAMES 150    /* 3 s */
+#define ALERT_SWITCH 12     /* Frames of each tone */
+#define ALERT_LEVEL 9000    /* Peak */
+static volatile uint16_t alertFrames;
+static uint32_t alertPhase; /* Playback thread only */
+
+/** Sine of a phase, 0 to 2^32 one turn: a 16-step table, enough for an alarm */
+static int32_t alertSine(uint32_t phase)
+{
+    static const int16_t sine[16] = { 0,     383,  707,  924,  1000, 924,
+                                      707,   383,  0,    -383, -707, -924,
+                                      -1000, -924, -707, -383 };
+    return sine[phase >> 28];
+}
+
+/**
+ * Mix the next frame of the alarm, if one is sounding, into a frame.
+ *
+ * @return true if a frame of it was mixed.
+ */
+static bool mixAlert(stream_sample_t *out)
+{
+    uint16_t left = alertFrames;
+    if (left == 0)
+        return false;
+
+    unsigned n = ALERT_FRAMES - left;
+    uint32_t hz = ((n / ALERT_SWITCH) % 2 == 0) ? 960 : 640;
+    uint32_t inc = (uint32_t)(((uint64_t)hz << 32) / 8000);
+    for (unsigned i = 0; i < FRAME_SAMPLES; i++) {
+        int32_t v = out[i] + alertSine(alertPhase) * ALERT_LEVEL / 1000;
+        alertPhase += inc;
+        out[i] = (v > 32767) ? 32767 : (v < -32768) ? -32768 : v;
+    }
+    alertFrames = left - 1;
+    return true;
+}
+
 static void playBurst(void)
 {
     pathId path = audioPath_request(SOURCE_MCU, SINK_SPK, PRIO_RX);
@@ -236,7 +279,7 @@ static void playBurst(void)
         if (pop(&f)) {
             decode(&f, out);
 #ifdef CONFIG_REPLAY
-            replay_record(out, FRAME_SAMPLES);
+            replay_record(OPMODE_DMR, out, FRAME_SAMPLES);
 #endif
             statPlayed++;
             silence = 0;
@@ -244,6 +287,8 @@ static void playBurst(void)
             memset(out, 0, FRAME_SAMPLES * sizeof(*out));
             silence++;
         }
+        if (mixAlert(out))
+            silence = 0;
         outputStream_sync(stream, true);
     }
 
@@ -256,7 +301,7 @@ static void *playback(void *arg)
 {
     (void)arg;
     while (!stopRequest) {
-        if (queued() >= PREBUFFER_FRAMES)
+        if (queued() >= PREBUFFER_FRAMES || alertFrames != 0)
             playBurst();
         else
             sleepFor(0, 10);
@@ -340,6 +385,11 @@ void dmrSpeech_burstCrypt(uint8_t slot, const uint8_t *bits,
     pthread_mutex_unlock(&queueMutex);
 }
 
+void dmrSpeech_alert(void)
+{
+    alertFrames = ALERT_FRAMES;
+}
+
 void dmrSpeech_stats(uint32_t *frames, uint32_t *errors, uint32_t *played,
                      uint32_t *busy, uint32_t *decodeUs)
 {
@@ -374,6 +424,10 @@ void dmrSpeech_burstCrypt(uint8_t slot, const uint8_t *bits,
     (void)cryptKey;
     (void)mi;
     (void)pos;
+}
+
+void dmrSpeech_alert(void)
+{
 }
 
 void dmrSpeech_stats(uint32_t *frames, uint32_t *errors, uint32_t *played,

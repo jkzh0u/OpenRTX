@@ -20,6 +20,10 @@
 #include <errno.h>
 #include "core/dsp.h"
 #include "hwconfig.h"
+#ifdef CONFIG_REPLAY
+#include "core/replay.h"
+#include "rtx/rtx.h"
+#endif
 
 #define BUF_SIZE 4
 #define CODEC2_FRAME_SAMPLES 160 /* Samples per codec2 3200-mode frame */
@@ -314,6 +318,10 @@ static void *decodeFunc(void *arg)
 
         if (newData) {
             codec2_decode(codec2, audioBuf, ((uint8_t *)&frame));
+#ifdef CONFIG_REPLAY
+            // M17 speech kept for the instant replay and the call history
+            replay_record(OPMODE_M17, audioBuf, CODEC2_FRAME_SAMPLES);
+#endif
 
 #ifdef PLATFORM_MD3x0
             // Bump up volume a little bit, as on MD3x0 is quite low

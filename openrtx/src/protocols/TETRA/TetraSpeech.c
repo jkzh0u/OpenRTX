@@ -18,6 +18,7 @@
 #include "core/audio_stream.h"
 #include "interfaces/delays.h"
 #include "interfaces/platform.h"
+#include "rtx/rtx.h"
 #include "core/replay.h"
 #include "protocols/TETRA/TetraCallRec.h"
 #include "protocols/TETRA/TetraStatus.h"
@@ -170,7 +171,7 @@ static void playBurst(void)
             oa_dec_frame(&decoder, f.bits, f.bfi, out);
 #ifdef CONFIG_REPLAY
             /* The speech, before any alert is mixed in */
-            replay_record(out, OA_FRAME_SAMPLES);
+            replay_record(OPMODE_TETRA, out, OA_FRAME_SAMPLES);
 #endif
             playFrames++;
             silence = 0;

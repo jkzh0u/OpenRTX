@@ -31,8 +31,13 @@ static int16_t ring[REPLAY_SAMPLES] REPLAY_MEMORY;
 static pthread_mutex_t mutex = PTHREAD_MUTEX_INITIALIZER;
 static uint32_t written;   /* Samples recorded since the start */
 static long long lastTime; /* Last recording, ms */
+static uint8_t recMode;    /* Mode of the transmission being recorded */
 /* Where the transmissions start, the last at starts[(last) % N] */
 static uint32_t starts[REPLAY_TRANSMISSIONS];
+/* What each transmission was, and when it began */
+static struct replayTag tags[REPLAY_TRANSMISSIONS];
+static long long startTicks[REPLAY_TRANSMISSIONS];
+static struct replayTag currentTag; /* For the next transmission */
 static unsigned last;  /* Index of the last transmission + 1, 0: none */
 static bool recording; /* A transmission is being recorded */
 
@@ -72,12 +77,12 @@ static uint8_t kept(void)
     return n;
 }
 
-void replay_record(const int16_t *pcm, size_t n)
+void replay_record(uint8_t mode, const int16_t *pcm, size_t n)
 {
     long long now = getTick();
 
     pthread_mutex_lock(&mutex);
-    if (!recording || now - lastTime > REPLAY_GAP_MS) {
+    if (!recording || now - lastTime > REPLAY_GAP_MS || mode != recMode) {
         /* A new transmission, unless the last one was too short to keep:
          * then this one takes its place */
         uint32_t from, to;
@@ -88,6 +93,17 @@ void replay_record(const int16_t *pcm, size_t n)
         else
             last++;
         starts[(last - 1) % REPLAY_TRANSMISSIONS] = written;
+        /* The tag set is of this mode, or the transmission has only its
+         * mode: a TETRA call took the DMR channel's name */
+        struct replayTag *tag = &tags[(last - 1) % REPLAY_TRANSMISSIONS];
+        if (currentTag.mode == mode) {
+            *tag = currentTag;
+        } else {
+            memset(tag, 0, sizeof(*tag));
+            tag->mode = mode;
+        }
+        recMode = mode;
+        startTicks[(last - 1) % REPLAY_TRANSMISSIONS] = now;
         recording = true;
     }
     for (size_t i = 0; i < n; i++)
@@ -216,6 +232,47 @@ void replay_play(void)
         index = status.index;
     wantIndex = index;
     wantSeq++;
+}
+
+void replay_playIndex(uint8_t index)
+{
+    startThread();
+
+    pthread_mutex_lock(&mutex);
+    uint8_t count = kept();
+    pthread_mutex_unlock(&mutex);
+    if (index == 0 || index > count)
+        return;
+    wantIndex = index;
+    wantSeq++;
+}
+
+void replay_setTag(const struct replayTag *tag)
+{
+    pthread_mutex_lock(&mutex);
+    currentTag = *tag;
+    /* The transmission being recorded is this one, if of its mode */
+    if (recording && last > 0 && getTick() - lastTime <= REPLAY_GAP_MS
+        && recMode == tag->mode)
+        tags[(last - 1) % REPLAY_TRANSMISSIONS] = *tag;
+    pthread_mutex_unlock(&mutex);
+}
+
+bool replay_info(uint8_t index, struct replayInfo *out)
+{
+    uint32_t from, to;
+
+    pthread_mutex_lock(&mutex);
+    bool ok = span(index, &from, &to);
+    if (ok) {
+        unsigned k = (last - index) % REPLAY_TRANSMISSIONS;
+        out->tag = tags[k];
+        out->start = startTicks[k];
+        out->seconds = (uint16_t)((to - from + REPLAY_RATE - 1) / REPLAY_RATE);
+        out->whole = (from == starts[k]);
+    }
+    pthread_mutex_unlock(&mutex);
+    return ok;
 }
 
 void replay_stop(void)

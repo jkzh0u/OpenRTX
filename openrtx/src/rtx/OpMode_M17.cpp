@@ -4,6 +4,13 @@
  * SPDX-License-Identifier: GPL-3.0-or-later
  */
 
+#include "hwconfig.h"
+#ifdef CONFIG_REPLAY
+#include "core/replay.h"
+#include "core/state.h"
+/* The caller the call history has the stream tagged with */
+static char taggedSrc[10];
+#endif
 #include "interfaces/platform.h"
 #include "interfaces/delays.h"
 #include "interfaces/audio.h"
@@ -241,6 +248,23 @@ void OpMode_M17::rxState(rtxStatus_t *const status)
                 }
                 // M17_src already set above for non-encrypted streams
 
+                #ifdef CONFIG_REPLAY
+                // Who it is, for the call history: once a caller
+                if(strncmp(taggedSrc, status->M17_src, sizeof(taggedSrc)) != 0)
+                {
+                    struct replayTag tag;
+                    memset(&tag, 0, sizeof(tag));
+                    tag.mode = OPMODE_M17;
+                    tag.hz = status->rxFrequency;
+                    strncpy(tag.channel, state.channel.name,
+                            sizeof(tag.channel) - 1);
+                    strncpy(tag.from, status->M17_src, sizeof(tag.from) - 1);
+                    strncpy(tag.to, status->M17_dst, sizeof(tag.to) - 1);
+                    replay_setTag(&tag);
+                    strncpy(taggedSrc, status->M17_src, sizeof(taggedSrc));
+                }
+                #endif
+
                 // Check CAN on RX, if enabled.
                 // If check is disabled, force match to true.
                 bool canMatch =  (streamType.fields.CAN == status->can)
@@ -287,6 +311,9 @@ void OpMode_M17::rxState(rtxStatus_t *const status)
     if(locked == false)
     {
         status->lsfOk = false;
+        #ifdef CONFIG_REPLAY
+        taggedSrc[0] = '\0';
+        #endif
         dataValid     = false;
         extendedCall  = false;
         status->M17_meta_text[0] = '\0';
