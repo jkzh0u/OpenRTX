@@ -55,9 +55,12 @@ extern "C" {
  */
 #define CONFIG_VOLUME_NOT_READ
 
-/* Start screen: in place of the OpenRTX logo and the callsign */
-#define CONFIG_SPLASH_LOGO "C 6 2\nT E T R A"
+/* Start screen: in place of the OpenRTX logo and the callsign: Super62 */
+#define CONFIG_SPLASH_LOGO "S U P E R\n6 2"
 #define CONFIG_SPLASH_LINE "jkz :)"
+
+/* Top bar: a wide battery with the charge in it (ui_main.c) */
+#define CONFIG_BATTERY_PERCENT_ICON
 
 /* P1 turns the torch (white LED on top) on and off */
 #define CONFIG_TORCH

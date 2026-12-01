@@ -31,6 +31,11 @@ typedef enum
 }
 display_timer_t;
 
+/* Dimmed display: this % of the brightness, unless set (settings.dimLevel) */
+#define DIM_LEVEL_DEFAULT 20
+#define DIM_LEVEL_MIN 5
+#define DIM_LEVEL_MAX 95
+
 typedef struct
 {
     uint8_t brightness;           // Display brightness
@@ -110,6 +115,8 @@ typedef struct
     uint8_t  dmrVoxLevel;         // VOX level, 0 off (core/vox.h)
     uint8_t  dmrVoxDelay;         // VOX hang time, index (core/vox.h)
 #endif
+    uint8_t dimLevel;             // Dimmed brightness, % of the brightness;
+                                  // 0 for the default (DIM_LEVEL_DEFAULT)
 }
 __attribute__((packed)) settings_t;
 
@@ -185,6 +192,7 @@ static const settings_t default_settings =
     0,                            // DMR VOX off
     1,                            // DMR VOX hang time 1 s
 #endif
+    0,                            // Dimmed to the default level
 };
 
 #endif /* SETTINGS_H */

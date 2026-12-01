@@ -92,6 +92,12 @@
 #ifdef CONFIG_DMR_TX
 #include "protocols/DMR/DmrTx.h"
 #endif
+#ifdef CONFIG_CHLIST
+#include "core/chlist.h"
+#endif
+#ifdef CONFIG_CHEDITS
+#include "core/chedits.h"
+#endif
 #if defined(CONFIG_TETRA) && defined(CONFIG_TETRA_LOG)
 #include "protocols/TETRA/TetraLog.h"
 #endif
@@ -110,6 +116,18 @@ extern void _ui_drawMainMEM(ui_state_t* ui_state);
 extern void _ui_drawMenuTop(ui_state_t* ui_state);
 extern void _ui_drawMenuBank(ui_state_t* ui_state);
 extern void _ui_drawMenuChannel(ui_state_t* ui_state);
+#ifdef UI_CALL_HISTORY
+/* In ui_modes.c: the call history */
+extern void _ui_drawCallHistory(ui_state_t *ui_state);
+extern void _ui_drawCallHistoryDetail(ui_state_t *ui_state);
+extern void _ui_drawCallsMenu(ui_state_t *ui_state);
+extern int _ui_getCallsMenuEntry(char *buf, uint8_t max_len, uint8_t index);
+#endif
+/* In ui_menu.c: Menu > Channels by mode */
+extern int _ui_channelOfMode(uint8_t mode, uint8_t n);
+extern int _ui_channelModeAt(uint8_t n);
+extern int _ui_channelModeIndex(uint8_t mode);
+extern int _ui_getContactName(char *buf, uint8_t max_len, uint8_t index);
 extern void _ui_drawMenuContacts(ui_state_t* ui_state);
 #ifdef CONFIG_GPS
 extern void _ui_drawMenuGPS();
@@ -154,13 +172,13 @@ const char *menu_items[] =
     "Messages",
     "Activity",
 #endif
-    "Info",
 #ifdef CONFIG_SELFTEST
     "Self test",
 #endif
 #ifdef CONFIG_TETRA
     "Field test",
 #endif
+    "Info",
     "About"
 };
 
@@ -178,9 +196,6 @@ const char *settings_items[] =
     "M17",
 #endif
     "FM",
-#ifdef CONFIG_MEMCH
-    "Memory",
-#endif
 #ifdef CONFIG_TETRA
     "TETRA",
 #endif
@@ -199,9 +214,10 @@ const char *display_items[] =
 #ifdef CONFIG_SCREEN_CONTRAST
     "Contrast",
 #endif
-    "Timer",
-    "Dim Timer",
-    "Battery Icon"
+    "Screen off timer",
+    "Dim timer",
+    "Dim level",
+    "Battery icon"
 };
 
 #ifdef CONFIG_GPS
@@ -251,6 +267,9 @@ const char* settings_fm_items[] =
 #endif
 #ifdef CONFIG_DTMF
     "# in TX",
+#endif
+#ifdef CONFIG_MEMCH
+    "Memory",
 #endif
 };
 
@@ -327,9 +346,11 @@ const char *info_items[] =
 const char *authors[] =
 {
 #ifdef CONFIG_TETRA
-    "C62 fork:",
+    "Super62 by:",
     "Jackson Zhou",
     "jkzhou.ca",
+    "C62 & TETRA:",
+    "SP5WWP",
     "OpenRTX by:",
 #endif
     "Niccolo' IU2KIN",
@@ -388,8 +409,8 @@ const uint8_t settings_fm_num = sizeof(settings_fm_items) / sizeof(settings_fm_i
 #ifdef CONFIG_MEMCH
 const char *settings_memory_items[] =
 {
-    "Slot",
-    "Save here",
+    "Go to channel",
+    "Save current here",
     "Rename",
     "Delete"
 };
@@ -735,6 +756,12 @@ static bool _ui_drawDarkOverlay()
     return true;
 }
 
+#ifdef CONFIG_CHEDITS
+/* The memory channel loaded, as loaded, to see it changed */
+static int32_t editedIndex = -1;
+static channel_t editedChannel;
+#endif
+
 static int _ui_fsm_loadChannel(int16_t channel_index, bool *sync_rtx)
 {
     channel_t channel;
@@ -753,6 +780,12 @@ static int _ui_fsm_loadChannel(int16_t channel_index, bool *sync_rtx)
     // Read successful and channel is valid
     if((result != -1) && _ui_channel_valid(&channel))
     {
+#ifdef CONFIG_CHEDITS
+        // What was changed of it in the settings (core/chedits.h)
+        chedits_apply((uint16_t)channel_index, &channel);
+        editedIndex = channel_index;
+        editedChannel = channel;
+#endif
         // Set new channel index
         state.channel_index = selected_channel;
         // Copy channel read to state
@@ -762,6 +795,43 @@ static int _ui_fsm_loadChannel(int16_t channel_index, bool *sync_rtx)
 
     return result;
 }
+
+#ifdef CONFIG_CHEDITS
+/**
+ * A memory channel changed in the settings (width, power, tones) since it
+ * was loaded: kept for the next time (core/chedits.h). A list channel's
+ * edits are kept apart, a saved FM channel is saved again.
+ */
+static void _ui_noteChannelEdit(void)
+{
+    bool memory = (state.ui_screen == MAIN_MEM)
+               || ((ui_state.last_main_state == MAIN_MEM)
+                   && (state.ui_screen != MAIN_VFO));
+    if(!memory || (editedIndex < 0)
+       || (state.channel.rx_frequency != editedChannel.rx_frequency)
+       || (memcmp(&state.channel, &editedChannel, sizeof(channel_t)) == 0))
+        return;
+
+    channel_t base;
+#ifdef CONFIG_CHLIST
+    if((size_t)editedIndex < chlist_channelCount())
+    {
+        if(cps_readChannel(&base, editedIndex) != -1)
+            chedits_note((uint16_t)editedIndex, &base, &state.channel);
+    }
+#ifdef CONFIG_MEMCH
+    else
+    {
+        int slot = memch_nth((uint16_t)(editedIndex - chlist_channelCount()));
+        if(slot >= 0)
+            chedits_noteSaved((uint16_t)slot, &state.channel);
+    }
+#endif
+#endif
+    (void)base;
+    editedChannel = state.channel;
+}
+#endif
 
 #ifndef CONFIG_UI_FM_SCREEN
 static void _ui_fsm_confirmVFOInput(bool *sync_rtx)
@@ -1095,6 +1165,45 @@ static void _ui_changeDmrSetting(uint8_t item, int step)
     _ui_dmrApplySettings();
 }
 
+#ifdef UI_CALL_HISTORY
+/* In ui_modes.c and ui_menu.c: the call history */
+extern int _ui_historyCount(uint8_t mode);
+extern uint8_t _ui_historyAt(uint8_t mode, uint8_t n);
+extern uint8_t _ui_historyPlace(uint8_t mode, uint8_t index);
+extern const uint8_t callsMenuModes[];
+
+/* The modes with a call history, in the order * and # step through */
+static const uint8_t historyModes[] = { OPMODE_FM, OPMODE_DMR, OPMODE_M17 };
+#define HISTORY_MODES (sizeof(historyModes) / sizeof(historyModes[0]))
+
+/** The call history of a mode, the last transmission on top */
+static void _ui_historyShow(uint8_t mode, uint8_t back)
+{
+    ui_state.history_mode = mode;
+    ui_state.history_back = back;
+    ui_state.menu_selected = 0;
+    state.ui_screen = CALL_HISTORY;
+}
+
+/** 0 on a main screen: the call history of the mode in use */
+static void _ui_historyOpen(void)
+{
+    ui_state.last_main_state = state.ui_screen;
+    _ui_historyShow(state.channel.mode, state.ui_screen);
+}
+
+/** The next (+1) or previous (-1) mode's call history */
+static void _ui_historyStepMode(int dir)
+{
+    size_t m = 0;
+    while (m < HISTORY_MODES && historyModes[m] != ui_state.history_mode)
+        m++;
+    m = (m + HISTORY_MODES + dir) % HISTORY_MODES;
+    ui_state.history_mode = historyModes[m];
+    ui_state.menu_selected = 0;
+}
+#endif
+
 /**
  * DMR keys on the main screens:
  * - #: timeslot shown, both, 1 or 2;
@@ -1128,7 +1237,11 @@ static bool _ui_dmrKeys(kbd_msg_t msg)
     {
         ui_state.last_main_state = state.ui_screen;
         ui_state.menu_selected = 0;
+#ifdef UI_CALL_HISTORY
+        _ui_historyOpen();
+#else
         state.ui_screen = DMR_RECENT;
+#endif
         return true;
     }
     return false;
@@ -1168,6 +1281,9 @@ static void _ui_selfTestPage(uint8_t page)
  * short red leaves too, * and # change page, up and down scroll, and green
  * runs the checks again.
  */
+/* Red twice within this long leaves the keys page of the self test */
+#define SELFTEST_RED_TWICE_MS 1500
+
 static void _ui_selfTestKey(kbd_msg_t msg)
 {
     uint8_t page = ui_state.selftest_page;
@@ -1184,6 +1300,19 @@ static void _ui_selfTestKey(kbd_msg_t msg)
 
     bool keysPage = page == SELFTEST_PAGE_KEYS;
     bool pageKey = msg.long_press || !keysPage;
+
+    // On the keys page red twice in a row also leaves: the first press is
+    // tested as any key, the second soon after leaves
+    static long long lastRed;
+    if(keysPage && (msg.keys == KEY_ESC) && !msg.long_press)
+    {
+        long long now = getTick();
+        if((lastRed != 0) && (now - lastRed) <= SELFTEST_RED_TWICE_MS)
+            pageKey = true;
+        lastRed = now;
+    }
+    else if(keysPage && (msg.keys != 0))
+        lastRed = 0;
 
     if((msg.keys & KEY_ESC) && pageKey)
     {
@@ -2113,7 +2242,15 @@ static void _ui_menuBack(uint8_t prev_state);
 static void _ui_callsLeave(void)
 {
     if(ui_state.calls_from_menu)
+    {
+#ifdef UI_CALL_HISTORY
+        // Back to Menu > Saved calls, on the TETRA row
+        state.ui_screen = CALLS_MENU;
+        ui_state.menu_selected = HISTORY_MODES;
+#else
         _ui_menuBack(MENU_TOP);
+#endif
+    }
     else
         state.ui_screen = ui_state.last_main_state;
 }
@@ -2605,13 +2742,55 @@ static void _ui_menuUp(uint8_t menu_entries);
 static void _ui_menuDown(uint8_t menu_entries);
 static void _ui_menuBack(uint8_t prev_state);
 
+/* Settings > FM > Memory channels: status shown in the title for a while */
+static char memStatusText[24];
+
+/** Open the memory channels, on the first slot or the one used last */
+static void _ui_memoryOpen(void)
+{
+    state.ui_screen = SETTINGS_MEMORY;
+    ui_state.mem_actions = false;
+    ui_state.mem_naming = false;
+    ui_state.mem_delete_armed = false;
+    ui_state.mem_status = NULL;
+}
+
+/** The actions offered for a slot: all of them, or Save alone if empty */
+static uint8_t _ui_memoryActionCount(uint8_t slot)
+{
+    return memch_used(slot) ? 4 : 1;
+}
+
+/** The n-th action offered for a slot */
+static uint8_t _ui_memoryActionAt(uint8_t slot, uint8_t n)
+{
+    if (!memch_used(slot))
+        return MEM_SAVE;
+    return n;
+}
+
+/** Say what an action did, in the title: "Saved to M5" */
+static void _ui_memoryStatus(const char *what, uint8_t slot)
+{
+    sniprintf(memStatusText, sizeof(memStatusText), "%s M%u", what, slot + 1);
+    ui_state.mem_status = memStatusText;
+}
+
+/** Back from a slot's actions (or its name) to the list */
+static void _ui_memoryToList(void)
+{
+    ui_state.mem_actions = false;
+    ui_state.mem_naming = false;
+    ui_state.mem_delete_armed = false;
+}
+
 /**
- * Settings > Memory, as the Quansheng UV-K5's channel menus: Slot picks
- * M1 to M200 (Enter, then Up / Down); Enter on Save here saves the channel
- * in use (FM, the VFO or a memory channel with its changes) to that slot;
- * on Rename types its name on the keypad; on Delete, twice, clears it.
+ * Settings > FM > Memory channels, the 200 slots of FM channels kept on the
+ * radio (core/memch.h): the slots listed with their names and frequencies;
+ * green on one shows what can be done with it: go to it, save the channel
+ * in use to it, name it, clear it (green twice). Red goes back a step.
  */
-static void _ui_memoryKeys(kbd_msg_t msg)
+static void _ui_memoryKeys(kbd_msg_t msg, bool *sync_rtx)
 {
     uint8_t slot = ui_state.mem_slot;
 
@@ -2624,9 +2803,11 @@ static void _ui_memoryKeys(kbd_msg_t msg)
             char *p = ui_state.new_name;
             if(p[0] == '_')
                 p[0] = '\0';
-            ui_state.mem_status = (memch_rename(slot, p) == 0) ? "renamed"
-                                                                 : "write failed";
-            ui_state.mem_naming = false;
+            if(memch_rename(slot, p) == 0)
+                _ui_memoryStatus("Named", slot);
+            else
+                ui_state.mem_status = "Write failed";
+            _ui_memoryToList();
         }
         else if(msg.keys & KEY_ESC)
         {
@@ -2643,79 +2824,100 @@ static void _ui_memoryKeys(kbd_msg_t msg)
         return;
     }
 
-    // Choosing the slot
-    if(ui_state.edit_mode && (ui_state.menu_selected == MEM_SLOT))
+    if(msg.long_press)
+        return;
+
+    // A slot's actions
+    if(ui_state.mem_actions)
     {
-        if(msg.keys & (KEY_UP | KNOB_RIGHT | KEY_RIGHT))
-            ui_state.mem_slot = (uint8_t)((slot + 1) % MEMCH_SLOTS);
-        else if(msg.keys & (KEY_DOWN | KNOB_LEFT | KEY_LEFT))
-            ui_state.mem_slot = (uint8_t)((slot + MEMCH_SLOTS - 1) % MEMCH_SLOTS);
-        else if(msg.keys & (KEY_ENTER | KEY_ESC))
-            ui_state.edit_mode = false;
-        ui_state.mem_status = NULL;
-        ui_state.mem_delete_armed = false;
+        uint8_t count = _ui_memoryActionCount(slot);
+        if(msg.keys & (KEY_UP | KNOB_LEFT))
+        {
+            if(ui_state.mem_action > 0)
+                ui_state.mem_action--;
+            ui_state.mem_delete_armed = false;
+        }
+        else if(msg.keys & (KEY_DOWN | KNOB_RIGHT))
+        {
+            if(ui_state.mem_action + 1 < count)
+                ui_state.mem_action++;
+            ui_state.mem_delete_armed = false;
+        }
+        else if(msg.keys & KEY_ESC)
+        {
+            _ui_memoryToList();
+        }
+        else if(msg.keys & KEY_ENTER)
+        {
+            switch(_ui_memoryActionAt(slot, ui_state.mem_action))
+            {
+                case MEM_GO:
+                {
+                    // Saved channels come after the list's, in slot order
+                    uint16_t n = 0;
+                    for(uint8_t s = 0; s < slot; s++)
+                        if(memch_used(s))
+                            n++;
+                    int base = 0;
+#ifdef CONFIG_CHLIST
+                    base = (int)chlist_channelCount();
+#endif
+                    _ui_memoryToList();
+                    if(_ui_fsm_loadChannel((int16_t)(base + n), sync_rtx) != -1)
+                    {
+                        ui_state.last_main_state = MAIN_MEM;
+                        state.ui_screen = MAIN_MEM;
+                    }
+                    break;
+                }
+                case MEM_SAVE:
+                    if(state.channel.mode != OPMODE_FM)
+                        ui_state.mem_status = "FM channels only";
+                    else if(memch_save(slot, &state.channel) == 0)
+                        _ui_memoryStatus("Saved to", slot);
+                    else
+                        ui_state.mem_status = "Write failed";
+                    _ui_memoryToList();
+                    break;
+                case MEM_RENAME:
+                    _ui_textInputReset(ui_state.new_name,
+                                       sizeof(ui_state.new_name));
+                    ui_state.mem_naming = true;
+                    break;
+                case MEM_DELETE:
+                    if(!ui_state.mem_delete_armed)
+                    {
+                        ui_state.mem_delete_armed = true;
+                        break;
+                    }
+                    if(memch_delete(slot) == 0)
+                        _ui_memoryStatus("Cleared", slot);
+                    else
+                        ui_state.mem_status = "Write failed";
+                    _ui_memoryToList();
+                    break;
+            }
+        }
         return;
     }
 
-    if(msg.keys & KEY_UP || msg.keys & KNOB_LEFT)
+    // The list of slots
+    ui_state.mem_status = NULL;
+    if(msg.keys & (KEY_UP | KNOB_LEFT))
+        ui_state.mem_slot = (uint8_t)((slot + MEMCH_SLOTS - 1) % MEMCH_SLOTS);
+    else if(msg.keys & (KEY_DOWN | KNOB_RIGHT))
+        ui_state.mem_slot = (uint8_t)((slot + 1) % MEMCH_SLOTS);
+    else if(msg.keys & KEY_ENTER)
     {
-        _ui_menuUp(settings_memory_num);
-        ui_state.mem_delete_armed = false;
-    }
-    else if(msg.keys & KEY_DOWN || msg.keys & KNOB_RIGHT)
-    {
-        _ui_menuDown(settings_memory_num);
+        ui_state.mem_actions = true;
+        ui_state.mem_action = 0;
         ui_state.mem_delete_armed = false;
     }
     else if(msg.keys & KEY_ESC)
     {
-        ui_state.mem_delete_armed = false;
-        _ui_menuBack(MENU_SETTINGS);
-    }
-    else if(msg.keys & KEY_ENTER)
-    {
-        switch(ui_state.menu_selected)
-        {
-            case MEM_SLOT:
-                ui_state.edit_mode = true;
-                break;
-
-            case MEM_SAVE:
-                if(state.channel.mode != OPMODE_FM)
-                    ui_state.mem_status = "FM only";
-                else if(memch_save(slot, &state.channel) == 0)
-                    ui_state.mem_status = "saved";
-                else
-                    ui_state.mem_status = "write failed";
-                break;
-
-            case MEM_RENAME:
-                if(!memch_used(slot))
-                {
-                    ui_state.mem_status = "empty slot";
-                    break;
-                }
-                _ui_textInputReset(ui_state.new_name, sizeof(ui_state.new_name));
-                ui_state.mem_naming = true;
-                break;
-
-            case MEM_DELETE:
-                if(!memch_used(slot))
-                {
-                    ui_state.mem_status = "empty slot";
-                }
-                else if(!ui_state.mem_delete_armed)
-                {
-                    ui_state.mem_delete_armed = true;
-                }
-                else
-                {
-                    ui_state.mem_delete_armed = false;
-                    ui_state.mem_status = (memch_delete(slot) == 0) ? "deleted"
-                                                                    : "write failed";
-                }
-                break;
-        }
+        // Back to Settings > FM, on Memory channels
+        state.ui_screen = SETTINGS_FM;
+        ui_state.menu_selected = FM_MEMORY;
     }
 }
 #endif
@@ -2863,6 +3065,19 @@ static void _ui_changeTimer(int variation)
     state.settings.display_timer += variation;
 }
 
+static uint8_t _ui_dimPercent(void);
+
+/** The dim level up or down, between DIM_LEVEL_MIN and DIM_LEVEL_MAX % */
+static void _ui_changeDimLevel(int step)
+{
+    int pct = _ui_dimPercent() + step;
+    if (pct < DIM_LEVEL_MIN)
+        pct = DIM_LEVEL_MIN;
+    if (pct > DIM_LEVEL_MAX)
+        pct = DIM_LEVEL_MAX;
+    state.settings.dimLevel = (uint8_t)pct;
+}
+
 static void _ui_changeDimTimer(int variation)
 {
     if ((state.settings.dimTimer == TIMER_OFF && variation < 0) ||
@@ -2961,12 +3176,20 @@ static bool _ui_checkDim(long long time_since_last_event)
     return (ms != 0) && (time_since_last_event >= ms);
 }
 
+/** The dim level set, % of the brightness */
+static uint8_t _ui_dimPercent(void)
+{
+    uint8_t pct = state.settings.dimLevel;
+    return (pct == 0) ? DIM_LEVEL_DEFAULT : pct;
+}
+
 /**
- * The dimmed backlight: a fifth of the brightness set, at least 5%.
+ * The dimmed backlight: the dim level of the brightness set, at least 5%.
  */
 static uint8_t _ui_dimLevel()
 {
-    uint8_t level = state.settings.brightness / 5;
+    uint8_t level = (uint8_t)(state.settings.brightness * _ui_dimPercent()
+                              / 100);
     return (level < 5) ? 5 : level;
 }
 
@@ -3146,6 +3369,15 @@ static bool _ui_memNumberKeys(kbd_msg_t msg, bool *sync_rtx)
     // Released before its long press: type it
     if((memPendingKey != 0) && ((msg.keys & memPendingKey) == 0))
     {
+#ifdef UI_CALL_HISTORY
+        // 0 first, no channel number: the call history
+        if((memPendingKey == KEY_0) && !typing)
+        {
+            memPendingKey = 0;
+            _ui_historyOpen();
+            return true;
+        }
+#endif
         _ui_chEntryDigit(__builtin_ctz(memPendingKey), sync_rtx);
         memPendingKey = 0;
         typing = ui_state.ch_entry_digits > 0;
@@ -3243,6 +3475,14 @@ static bool _ui_vfoNumberKeys(kbd_msg_t msg, bool *sync_rtx)
     {
         uint8_t digit = (uint8_t)__builtin_ctz(vfoPendingKey);
         vfoPendingKey = 0;
+#ifdef UI_CALL_HISTORY
+        // 0 does not start a frequency: the call history
+        if(digit == 0)
+        {
+            _ui_historyOpen();
+            return true;
+        }
+#endif
         _ui_vfoStartInput(digit);
         if(msg.keys == 0)
             return true;
@@ -3828,6 +4068,10 @@ static bool _ui_repeatScreen()
         case DMR_RECENT:
         case SETTINGS_DMR:
 #endif
+#ifdef UI_CALL_HISTORY
+        case CALL_HISTORY:
+        case CALLS_MENU:
+#endif
             return true;
         default:
             return false;
@@ -4004,6 +4248,11 @@ void ui_updateFSM(bool *sync_rtx)
     event_t event   = evQueue[evQueue_rdPos];
     evQueue_rdPos   = newTail;
 
+#ifdef CONFIG_CHEDITS
+    // A change to the memory channel by the last event: kept
+    _ui_noteChannelEdit();
+#endif
+
     // There is some event to process, we need an UI redraw.
     // UI redraw request is cancelled if we're in standby mode.
     redraw_needed = true;
@@ -4032,6 +4281,25 @@ void ui_updateFSM(bool *sync_rtx)
     {
         macro_latched = false;
         macro_menu = false;
+    }
+
+    // PTT on any other screen (menus, lists, settings): back to the main
+    // screen, transmit allowed. Not in the self test, which shows PTT
+    bool onMain = (state.ui_screen == MAIN_VFO) || (state.ui_screen == MAIN_MEM);
+    #ifdef CONFIG_BCAST_FM
+    onMain = onMain || (state.ui_screen == BCAST_FM);
+    #endif
+    #ifdef CONFIG_SELFTEST
+    onMain = onMain || (state.ui_screen == SELF_TEST);
+    #endif
+    if(txOngoing && !onMain && (state.ui_screen != LOW_BAT))
+    {
+        state.ui_screen = (ui_state.last_main_state == MAIN_MEM) ? MAIN_MEM
+                                                                 : MAIN_VFO;
+        ui_state.edit_mode = false;
+        macro_menu = false;
+        state.txDisable = false;
+        *sync_rtx = true;
     }
 
     long long now = getTick();
@@ -4589,6 +4857,116 @@ void ui_updateFSM(bool *sync_rtx)
                 }
                 break;
             // Top menu screen
+            #ifdef UI_CALL_HISTORY
+            // Call history: Up and Down pick, Enter plays it and shows it
+            case CALL_HISTORY:
+            {
+                if(msg.long_press)
+                    break;
+                int count = _ui_historyCount(ui_state.history_mode);
+                if(msg.keys & KEY_UP || msg.keys & KNOB_LEFT)
+                {
+                    if(ui_state.menu_selected > 0)
+                        ui_state.menu_selected--;
+                }
+                else if(msg.keys & KEY_DOWN || msg.keys & KNOB_RIGHT)
+                {
+                    if(ui_state.menu_selected + 1 < count)
+                        ui_state.menu_selected++;
+                }
+                // * and # (or left and right): the other modes' calls
+                else if(msg.keys & (KEY_HASH | KEY_RIGHT))
+                    _ui_historyStepMode(1);
+                else if(msg.keys & (KEY_STAR | KEY_LEFT))
+                    _ui_historyStepMode(-1);
+                else if((msg.keys & KEY_ENTER) && count > 0)
+                {
+                    uint8_t index = _ui_historyAt(ui_state.history_mode,
+                                                  ui_state.menu_selected);
+                    if(index != 0)
+                    {
+                        ui_state.history_index = index;
+                        replay_playIndex(index);
+                        state.ui_screen = CALL_HISTORY_DETAIL;
+                    }
+                }
+                else if(msg.keys & (KEY_ESC | KEY_0))
+                {
+                    // Back where it was opened from: a main screen, or the
+                    // Saved calls menu on the mode's row
+                    state.ui_screen = ui_state.history_back;
+                    ui_state.menu_selected = 0;
+                    if(ui_state.history_back == CALLS_MENU)
+                    {
+                        for(uint8_t m = 0; m < HISTORY_MODES; m++)
+                            if(callsMenuModes[m] == ui_state.history_mode)
+                                ui_state.menu_selected = m;
+                    }
+                }
+                break;
+            }
+            // Menu > Saved calls: each mode's calls, then TETRA's list
+            case CALLS_MENU:
+            {
+                char entry[32];
+                if(msg.keys & KEY_UP || msg.keys & KNOB_LEFT)
+                {
+                    if(ui_state.menu_selected > 0)
+                        ui_state.menu_selected--;
+                }
+                else if(msg.keys & KEY_DOWN || msg.keys & KNOB_RIGHT)
+                {
+                    if(_ui_getCallsMenuEntry(entry, sizeof(entry),
+                                             ui_state.menu_selected + 1) == 0)
+                        ui_state.menu_selected++;
+                }
+                else if(msg.keys & KEY_ENTER)
+                {
+                    if(ui_state.menu_selected < HISTORY_MODES)
+                        _ui_historyShow(callsMenuModes[ui_state.menu_selected],
+                                        CALLS_MENU);
+                    #ifdef CONFIG_TETRA_CALLREC
+                    else
+                    {
+                        // TETRA's calls list, heard and saved
+                        ui_state.saved_delete_armed = false;
+                        ui_state.calls_from_menu = true;
+                        state.ui_screen = TETRA_RECENT;
+                    }
+                    #endif
+                }
+                else if(msg.keys & KEY_ESC)
+                    _ui_menuBack(MENU_TOP);
+                break;
+            }
+            // One transmission: Enter plays it again, Up and Down go to the
+            // next one, red back to the list
+            case CALL_HISTORY_DETAIL:
+            {
+                if(msg.long_press)
+                    break;
+                struct replayStatus rs;
+                replay_get(&rs);
+                uint8_t place = _ui_historyPlace(ui_state.history_mode,
+                                                 ui_state.history_index);
+                // Up and Down: the newer and older calls of the same mode
+                if((msg.keys & KEY_UP || msg.keys & KNOB_LEFT) && place > 0)
+                    ui_state.history_index =
+                        _ui_historyAt(ui_state.history_mode, place - 1);
+                else if((msg.keys & KEY_DOWN || msg.keys & KNOB_RIGHT)
+                        && _ui_historyAt(ui_state.history_mode, place + 1) != 0)
+                    ui_state.history_index =
+                        _ui_historyAt(ui_state.history_mode, place + 1);
+                else if(msg.keys & KEY_ENTER)
+                    replay_playIndex(ui_state.history_index);
+                else if(msg.keys & KEY_ESC)
+                {
+                    ui_state.menu_selected = place;
+                    state.ui_screen = CALL_HISTORY;
+                }
+                break;
+            }
+            #endif
             #ifdef CONFIG_DMR_RX
             // DMR recent calls: Up and Down scroll
             case DMR_RECENT:
@@ -4685,6 +5063,7 @@ void ui_updateFSM(bool *sync_rtx)
                             break;
                         case M_CHANNEL:
                             state.ui_screen = MENU_CHANNEL;
+                            ui_state.channel_mode = 0;
                             break;
                         case M_CONTACTS:
                             state.ui_screen = MENU_CONTACTS;
@@ -4711,10 +5090,16 @@ void ui_updateFSM(bool *sync_rtx)
 #endif
 #ifdef CONFIG_TETRA_CALLREC
                         case M_SAVED_CALLS:
+                            #ifdef UI_CALL_HISTORY
+                            // Each mode's calls: FM, DMR, M17, TETRA
+                            ui_state.menu_selected = 0;
+                            state.ui_screen = CALLS_MENU;
+                            #else
                             // The calls list, heard and saved
                             ui_state.saved_delete_armed = false;
                             ui_state.calls_from_menu = true;
                             state.ui_screen = TETRA_RECENT;
+                            #endif
                             break;
 #endif
                         case M_SETTINGS:
@@ -4765,14 +5150,20 @@ void ui_updateFSM(bool *sync_rtx)
                     }
                     else if(state.ui_screen == MENU_CHANNEL)
                     {
-                        channel_t channel;
-                        if(cps_readChannel(&channel, ui_state.menu_selected + 1) != -1)
-                            ui_state.menu_selected += 1;
+                        // The next mode, or the next channel of the mode
+                        uint8_t next = ui_state.menu_selected + 1;
+                        bool more = (ui_state.channel_mode == 0)
+                                  ? (_ui_channelModeAt(next) >= 0)
+                                  : (_ui_channelOfMode(ui_state.channel_mode - 1,
+                                                       next) >= 0);
+                        if(more)
+                            ui_state.menu_selected = next;
                     }
                     else if(state.ui_screen == MENU_CONTACTS)
                     {
-                        contact_t contact;
-                        if(cps_readContact(&contact, ui_state.menu_selected + 1) != -1)
+                        char name[CPS_STR_SIZE];
+                        if(_ui_getContactName(name, sizeof(name),
+                                              ui_state.menu_selected + 1) != -1)
                             ui_state.menu_selected += 1;
                     }
                 }
@@ -4802,18 +5193,60 @@ void ui_updateFSM(bool *sync_rtx)
                             state.ui_screen = MAIN_MEM;
                         }
                     }
-                    if(state.ui_screen == MENU_CHANNEL)
+                    if(state.ui_screen == MENU_CHANNEL
+                       && ui_state.channel_mode == 0)
                     {
-                        // If we were in VFO mode, save VFO channel
-                        if(ui_state.last_main_state == MAIN_VFO)
-                            state.vfo_channel = state.channel;
-                        _ui_fsm_loadChannel(ui_state.menu_selected, sync_rtx);
-                        // Switch to MEM screen
-                        state.ui_screen = MAIN_MEM;
+                        // A mode picked: its channels
+                        int mode = _ui_channelModeAt(ui_state.menu_selected);
+                        if(mode >= 0)
+                        {
+                            ui_state.channel_mode = (uint8_t)mode + 1;
+                            ui_state.menu_selected = 0;
+                        }
                     }
+                    else if(state.ui_screen == MENU_CHANNEL)
+                    {
+                        int idx = _ui_channelOfMode(ui_state.channel_mode - 1,
+                                                    ui_state.menu_selected);
+                        if(idx >= 0)
+                        {
+                            // If we were in VFO mode, save VFO channel
+                            if(ui_state.last_main_state == MAIN_VFO)
+                                state.vfo_channel = state.channel;
+                            _ui_fsm_loadChannel(idx, sync_rtx);
+                            // Switch to MEM screen
+                            state.ui_screen = MAIN_MEM;
+                        }
+                    }
+#if defined(CONFIG_CHLIST) && defined(CONFIG_DMR_TX)
+                    if(state.ui_screen == MENU_CONTACTS)
+                    {
+                        // A DMR contact picked: the talkgroup called
+                        uint32_t id;
+                        const char *name;
+                        if(chlist_dmrContact(ui_state.menu_selected, &id,
+                                             &name))
+                        {
+                            state.settings.dmrTxTg = id;
+                            *sync_rtx = true;
+                            _ui_menuBack(ui_state.last_main_state);
+                        }
+                    }
+#endif
                 }
                 else if(msg.keys & KEY_ESC)
-                    _ui_menuBack(MENU_TOP);
+                {
+                    // From a mode's channels back to the modes
+                    if(state.ui_screen == MENU_CHANNEL
+                       && ui_state.channel_mode != 0)
+                    {
+                        ui_state.menu_selected = (uint8_t)
+                            _ui_channelModeIndex(ui_state.channel_mode - 1);
+                        ui_state.channel_mode = 0;
+                    }
+                    else
+                        _ui_menuBack(MENU_TOP);
+                }
                 break;
 #ifdef CONFIG_GPS
             // GPS menu screen
@@ -4865,14 +5298,7 @@ void ui_updateFSM(bool *sync_rtx)
                         case S_FM:
                             state.ui_screen = SETTINGS_FM;
                             break;
-#ifdef CONFIG_MEMCH
-                        case S_MEMORY:
-                            state.ui_screen = SETTINGS_MEMORY;
-                            ui_state.mem_status = NULL;
-                            ui_state.mem_delete_armed = false;
-                            ui_state.mem_naming = false;
-                            break;
-#endif
+
 #ifdef CONFIG_TETRA
                         case S_TETRA:
                             state.ui_screen = SETTINGS_TETRA;
@@ -5023,6 +5449,9 @@ void ui_updateFSM(bool *sync_rtx)
                         case D_DIM_TIMER:
                             _ui_changeDimTimer(-1);
                             break;
+                        case D_DIM_LEVEL:
+                            _ui_changeDimLevel(-5);
+                            break;
                         case D_BATTERY:
                             state.settings.showBatteryIcon = !state.settings.showBatteryIcon;
                             break;
@@ -5055,6 +5484,12 @@ void ui_updateFSM(bool *sync_rtx)
                             break;
                         case D_DIM_TIMER:
                             _ui_changeDimTimer(+1);
+                            break;
+                        case D_DIM_LEVEL:
+                            _ui_changeDimLevel(+5);
+                            break;
+                        case D_BATTERY:
+                            state.settings.showBatteryIcon = !state.settings.showBatteryIcon;
                             break;
                         default:
                             state.ui_screen = SETTINGS_DISPLAY;
@@ -5369,7 +5804,7 @@ void ui_updateFSM(bool *sync_rtx)
 #ifdef CONFIG_MEMCH
             // Memory: choose a slot, then save, rename or delete
             case SETTINGS_MEMORY:
-                _ui_memoryKeys(msg);
+                _ui_memoryKeys(msg, sync_rtx);
                 break;
 #endif
             // FM settings: Enter, then Up / Down change the value
@@ -5391,6 +5826,11 @@ void ui_updateFSM(bool *sync_rtx)
                         && ((ui_state.menu_selected == FM_TX_TONE)
                             || (ui_state.menu_selected == FM_RX_TONE)))
                     _ui_tonePickOpen(ui_state.menu_selected == FM_TX_TONE);
+#ifdef CONFIG_MEMCH
+                else if((msg.keys & KEY_ENTER) && !ui_state.edit_mode
+                        && (ui_state.menu_selected == FM_MEMORY))
+                    _ui_memoryOpen();
+#endif
                 else if(msg.keys & KEY_ENTER)
                     ui_state.edit_mode = !ui_state.edit_mode;
                 else if(msg.keys & KEY_ESC)
@@ -5759,6 +6199,17 @@ bool ui_updateGUI()
             break;
         case TETRA_FIELD_TEST:
             _ui_drawTetraFieldTest(&ui_state);
+            break;
+#endif
+#ifdef UI_CALL_HISTORY
+        case CALL_HISTORY:
+            _ui_drawCallHistory(&ui_state);
+            break;
+        case CALL_HISTORY_DETAIL:
+            _ui_drawCallHistoryDetail(&ui_state);
+            break;
+        case CALLS_MENU:
+            _ui_drawCallsMenu(&ui_state);
             break;
 #endif
 #ifdef CONFIG_DMR_RX

@@ -87,6 +87,10 @@ void _ui_drawDmrRecent(ui_state_t *ui_state);
 
 /* Menus, ui_menu.c */
 void _ui_drawMenuTop(ui_state_t *ui_state);
+void _ui_drawMenuChannel(ui_state_t *ui_state);
+void _ui_drawCallHistory(ui_state_t *ui_state);
+void _ui_drawCallHistoryDetail(ui_state_t *ui_state);
+void _ui_drawCallsMenu(ui_state_t *ui_state);
 void _ui_drawMenuSettings(ui_state_t *ui_state);
 void _ui_drawSettingsDisplay(ui_state_t *ui_state);
 void _ui_drawSettingsRadio(ui_state_t *ui_state);
@@ -196,6 +200,16 @@ bool memch_read(uint16_t slot, channel_t *ch)
     ch->tx_frequency = 448150000;
     strcpy(ch->name, "Repeater");
     return true;
+}
+
+bool memch_used(uint16_t slot)
+{
+    return slot == 0;
+}
+
+uint16_t memch_count(void)
+{
+    return 1;
 }
 
 void fastCopy_get(struct fastCopyResult *out)
@@ -394,6 +408,42 @@ static const char *dtmfKeys = "";
 void replay_get(struct replayStatus *out)
 {
     *out = replay;
+}
+
+/* The call history's transmissions: a DMR call, an FM channel, a VFO */
+bool replay_info(uint8_t index, struct replayInfo *out)
+{
+    memset(out, 0, sizeof(*out));
+    switch (index) {
+        case 1:
+            out->tag.mode = OPMODE_DMR;
+            out->tag.hz = 462700000;
+            strcpy(out->tag.channel, "Home Channel");
+            out->tag.ids = true;
+            out->tag.group = true;
+            out->tag.src = 3021234;
+            out->tag.dst = 3020;
+            out->start = now - 45000;
+            out->seconds = 6;
+            break;
+        case 2:
+            out->tag.mode = OPMODE_FM;
+            out->tag.hz = 462562500;
+            strcpy(out->tag.channel, "GMRS 1");
+            out->start = now - 130000;
+            out->seconds = 11;
+            break;
+        case 3:
+            out->tag.mode = OPMODE_FM;
+            out->tag.hz = 146520000;
+            out->start = now - 600000;
+            out->seconds = 4;
+            break;
+        default:
+            return false;
+    }
+    out->whole = true;
+    return true;
 }
 
 const char *dtmf_sent(void)
@@ -961,6 +1011,15 @@ static void fmScenes(void)
     last_state.step_index = 4; /* 12.5 kHz, as at first start */
     last_state.rssi = -127;
     scene("fm-1-idle", false);
+    /* The battery icon of the top bar, full, half and low */
+    last_state.settings.showBatteryIcon = true;
+    scene("battery-1-80", false);
+    last_state.charge = 35;
+    scene("battery-2-35", false);
+    last_state.charge = 8;
+    scene("battery-3-8", false);
+    last_state.charge = 80;
+    last_state.settings.showBatteryIcon = false;
     scene("fm-1b-idle-memory", true);
     /* Typing a frequency: 4 6 2 6 of 462.6625 */
     inputDigits = 4;
@@ -1220,6 +1279,42 @@ static void menu(const char *name, menuDraw fn, uint8_t selected)
     printf("%s\n", outPath);
 }
 
+/** The call history, three kept, the second one picked */
+static void historyList(ui_state_t *ui_state)
+{
+    replay.count = 3;
+    replay.playing = false;
+    ui_state->history_mode = OPMODE_FM;
+    _ui_drawCallHistory(ui_state);
+}
+
+/** Menu > Saved calls */
+static void callsMenu(ui_state_t *ui_state)
+{
+    replay.count = 3;
+    _ui_drawCallsMenu(ui_state);
+}
+
+/** One of them, the DMR call, playing */
+static void historyDetail(ui_state_t *ui_state)
+{
+    replay.count = 3;
+    replay.playing = true;
+    replay.index = 1;
+    replay.played = 2;
+    ui_state->history_index = 1;
+    ui_state->history_mode = OPMODE_DMR;
+    _ui_drawCallHistoryDetail(ui_state);
+    replay.playing = false;
+}
+
+/** Menu > Channels, a mode picked: its channels */
+static void channelsOfFm(ui_state_t *ui_state)
+{
+    ui_state->channel_mode = OPMODE_FM + 1;
+    _ui_drawMenuChannel(ui_state);
+}
+
 static void activityList(ui_state_t *ui_state)
 {
     ui_state->activity_sel = 1;
@@ -1262,11 +1357,21 @@ static void selfTestRegs(ui_state_t *ui_state)
     _ui_drawSelfTest(ui_state);
 }
 
-/** Settings > Memory after saving to slot M2 */
+/** Settings > FM > Memory channels after saving to slot M2 */
 static void memorySaved(ui_state_t *ui_state)
 {
     ui_state->mem_slot = 1;
-    ui_state->mem_status = "saved";
+    ui_state->mem_status = "Saved to M2";
+    _ui_drawSettingsMemory(ui_state);
+}
+
+/** The actions of M1, a saved channel, Delete pressed once */
+static void memoryActions(ui_state_t *ui_state)
+{
+    ui_state->mem_slot = 0;
+    ui_state->mem_actions = true;
+    ui_state->mem_action = 3;
+    ui_state->mem_delete_armed = true;
     _ui_drawSettingsMemory(ui_state);
 }
 
@@ -1341,6 +1446,11 @@ static void menuScenes(void)
     state.step_index = last_state.step_index = 4; /* 12.5 kHz, as at start */
 
     menu("menu-01-top", _ui_drawMenuTop, 0);
+    menu("menu-01b-channels", _ui_drawMenuChannel, 0);
+    menu("history-1-list", historyList, 0);
+    menu("history-2-detail", historyDetail, 0);
+    menu("history-3-saved-calls", callsMenu, 0);
+    menu("menu-01c-channels-analog", channelsOfFm, 0);
     menu("menu-02-top-field-test", _ui_drawMenuTop, M_FIELD_TEST);
     menu("menu-03-settings", _ui_drawMenuSettings, 0);
     menu("menu-04-display", _ui_drawSettingsDisplay, 0);
@@ -1379,6 +1489,7 @@ static void menuScenes(void)
     menu("menu-08b-tetra", _ui_drawSettingsTetra, 0);
     menu("menu-07e-memory", _ui_drawSettingsMemory, 0);
     menu("menu-07f-memory-save", memorySaved, 1);
+    menu("menu-07f2-memory-actions", memoryActions, 0);
     menu("menu-07g-memory-name", memoryNaming, 0);
     menu("menu-08c-dmr", _ui_drawSettingsDmr, 0);
     menu("menu-09-reset", _ui_drawSettingsReset2Defaults, 0);

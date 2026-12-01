@@ -1716,7 +1716,7 @@ void _ui_drawTetraFieldTest(ui_state_t *ui_state)
               "Field test");
     if (last_state.channel.mode != OPMODE_TETRA) {
         gfx_print(layout.line2_pos, layout.line2_font, TEXT_ALIGN_CENTER,
-                  tetraMuted, "Not in T mode");
+                  tetraMuted, "Use in TETRA mode");
         return;
     }
 
@@ -1849,6 +1849,73 @@ void _ui_drawMainBackground()
     gfx_drawHLine(CONFIG_SCREEN_HEIGHT - layout.bottom_h - 1, layout.hline_h, color_grey);
 }
 
+#ifdef CONFIG_BATTERY_PERCENT_ICON
+/*
+ * The battery icon of the top bar: a wide, low battery with its tip, the
+ * charge as a coloured fill and as a number in the middle
+ */
+#define BAT_W 32 /* Body, tip excluded */
+#define BAT_H 12
+#define BAT_TIP_W 2
+#define BAT_TIP_H 4
+
+static void _ui_drawBatteryPercent(uint8_t charge)
+{
+    const color_t white = { 255, 255, 255, 255 };
+    const color_t black = { 0, 0, 0, 255 };
+    const color_t green = { 60, 220, 90, 255 };
+    const color_t amber = { 250, 190, 30, 255 };
+    const color_t red = { 240, 60, 50, 255 };
+
+    if (charge > 100)
+        charge = 100;
+    color_t fill = (charge < 20) ? red : (charge < 50) ? amber : green;
+
+    point_t body = { (uint16_t)(CONFIG_SCREEN_WIDTH - layout.horizontal_pad
+                                - BAT_TIP_W - BAT_W),
+                     (uint16_t)((layout.top_h - BAT_H) / 2) };
+
+    /* Outline with rounded corners, and the tip */
+    gfx_drawRect(body, BAT_W, BAT_H, white, false);
+    point_t corner = body;
+    gfx_setPixel(corner, black);
+    corner.x = body.x + BAT_W - 1;
+    gfx_setPixel(corner, black);
+    corner.y = body.y + BAT_H - 1;
+    gfx_setPixel(corner, black);
+    corner.x = body.x;
+    gfx_setPixel(corner, black);
+    point_t tip = { (uint16_t)(body.x + BAT_W),
+                    (uint16_t)(body.y + (BAT_H - BAT_TIP_H) / 2) };
+    gfx_drawRect(tip, BAT_TIP_W, BAT_TIP_H, white, true);
+
+    /* The fill, inside a one pixel gap */
+    uint16_t inner = BAT_W - 4;
+    uint16_t w = (uint16_t)((inner * charge + 50) / 100);
+    if (charge > 0 && w == 0)
+        w = 1;
+    point_t f = { (uint16_t)(body.x + 2), (uint16_t)(body.y + 2) };
+    if (w > 0)
+        gfx_drawRect(f, w, BAT_H - 4, fill, true);
+
+    /* The percentage in the middle, white with a dark outline: it reads on
+     * the fill and on the empty part alike */
+    char text[4];
+    snprintf(text, sizeof(text), "%u", charge);
+    uint16_t tw = gfx_getTextWidth(FONT_SIZE_6PT, text);
+    point_t t = { (uint16_t)(body.x + (BAT_W - tw) / 2 + 1),
+                  (uint16_t)(body.y + BAT_H - 3) };
+    static const int8_t around[4][2] = { { -1, 0 }, { 1, 0 }, { 0, -1 },
+                                         { 0, 1 } };
+    for (int i = 0; i < 4; i++) {
+        point_t o = { (uint16_t)(t.x + around[i][0]),
+                      (uint16_t)(t.y + around[i][1]) };
+        gfx_print(o, FONT_SIZE_6PT, TEXT_ALIGN_LEFT, black, "%s", text);
+    }
+    gfx_print(t, FONT_SIZE_6PT, TEXT_ALIGN_LEFT, white, "%s", text);
+}
+#endif
+
 void _ui_drawMainTop(ui_state_t * ui_state)
 {
 #ifdef CONFIG_RTC
@@ -1884,12 +1951,16 @@ void _ui_drawMainTop(ui_state_t * ui_state)
               color_white,"%u.%uV", last_state.v_bat/1000, (last_state.v_bat % 1000) /100);
 #else
     if(last_state.settings.showBatteryIcon) {
+#ifdef CONFIG_BATTERY_PERCENT_ICON
+        _ui_drawBatteryPercent(last_state.charge);
+#else
         // print battery icon on top bar, use 4 px padding
         uint16_t bat_width = CONFIG_SCREEN_WIDTH / 9;
         uint16_t bat_height = layout.top_h - (layout.status_v_pad * 2);
         point_t bat_pos = {CONFIG_SCREEN_WIDTH - bat_width - layout.horizontal_pad,
                         layout.status_v_pad};
         gfx_drawBattery(bat_pos, bat_width, bat_height, last_state.charge);
+#endif
     } else {
         // print the battery percentage
         point_t bat_pos = {layout.top_pos.x, layout.top_pos.y - 2};

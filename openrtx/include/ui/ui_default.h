@@ -74,8 +74,17 @@ enum uiScreen
     TETRA_ACTIVITY_DETAIL,
     SELF_TEST,
     DMR_RECENT,
-    SETTINGS_DMR
+    SETTINGS_DMR,
+    CALL_HISTORY,
+    CALL_HISTORY_DETAIL,
+    CALLS_MENU
 };
+
+/* The call history (0 on the main screens): what was received, played
+ * again from the instant replay (core/replay.h) */
+#if defined(CONFIG_REPLAY) && defined(CONFIG_DMR_RX)
+#define UI_CALL_HISTORY
+#endif
 
 /* FM scan: what it does after stopping on a signal (settings.scanResume) */
 enum scanResume
@@ -113,13 +122,13 @@ enum menuItems
     M_MESSAGES,
     M_ACTIVITY,
 #endif
-    M_INFO,
 #ifdef CONFIG_SELFTEST
     M_SELF_TEST,
 #endif
 #ifdef CONFIG_TETRA
     M_FIELD_TEST,
 #endif
+    M_INFO,
     M_ABOUT
 };
 
@@ -137,9 +146,6 @@ enum settingsItems
     S_M17,
 #endif
     S_FM,
-#ifdef CONFIG_MEMCH
-    S_MEMORY,
-#endif
 #ifdef CONFIG_TETRA
     S_TETRA,
 #endif
@@ -166,6 +172,7 @@ enum displayItems
 #endif
     D_TIMER,
     D_DIM_TIMER,
+    D_DIM_LEVEL,
     D_BATTERY
 };
 
@@ -221,12 +228,13 @@ enum settingsM17Items
 };
 
 #ifdef CONFIG_MEMCH
-enum settingsMemoryItems
+/* What can be done with a memory channel slot (Settings > FM > Memory) */
+enum memoryActions
 {
-    MEM_SLOT = 0,
-    MEM_SAVE,
-    MEM_RENAME,
-    MEM_DELETE
+    MEM_GO = 0,  // Go to it (a saved channel only)
+    MEM_SAVE,    // Save the channel in use to it
+    MEM_RENAME,  // Name it (a saved channel only)
+    MEM_DELETE   // Clear it, after a second green (a saved channel only)
 };
 #endif
 
@@ -251,6 +259,9 @@ enum settingsFMItems
 #endif
 #ifdef CONFIG_DTMF
     FM_TX_HASH,
+#endif
+#ifdef CONFIG_MEMCH
+    FM_MEMORY,
 #endif
 };
 
@@ -360,10 +371,21 @@ typedef struct ui_state_t
     long long ch_entry_tick;
     // Which state to return to when we exit menu
     uint8_t last_main_state;
+    // Menu > Channels: 0 while the modes are listed, else the mode listed
+    // plus 1 (its channels)
+    uint8_t channel_mode;
+    // Call history: the transmission shown (1 the last), the mode listed,
+    // and the screen to go back to
+    uint8_t history_index;
+    uint8_t history_mode;
+    uint8_t history_back;
 #ifdef CONFIG_MEMCH
-    // Settings > Memory: the slot chosen, a name being typed, and what the
+    // Settings > FM > Memory channels: the slot selected in the list, its
+    // actions open and the one selected, a name being typed, and what the
     // last action did
     uint8_t mem_slot;
+    bool mem_actions;
+    uint8_t mem_action;
     char new_name[16];
     bool mem_naming;
     bool mem_delete_armed;

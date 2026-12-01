@@ -236,6 +236,10 @@ endif()
 # stored by platform/drivers/NVM/nvmem_c62.c)
 target_compile_definitions(app PRIVATE CONFIG_MEMCH)
 
+# What is changed of a memory channel in the settings kept (core/chedits.h)
+target_sources(app PRIVATE ${OPENRTX_ROOT}/openrtx/src/core/chedits.c)
+target_compile_definitions(app PRIVATE CONFIG_CHEDITS)
+
 # FM fast copy (CONFIG_FAST_COPY in hwconfig.h)
 target_sources(app PRIVATE ${OPENRTX_ROOT}/openrtx/src/core/fast_copy.c)
 target_sources(app PRIVATE ${OPENRTX_ROOT}/openrtx/src/core/spectrum.c)

@@ -11,6 +11,7 @@
  * screens of 128 lines or more.
  */
 
+#include <math.h>
 #include <stdio.h>
 #include <string.h>
 #include "ui/ui_default.h"
@@ -218,6 +219,24 @@ static void _ui_mdMeterArea(point_t *pos, uint16_t *width, uint16_t *height)
     *height = layout.bottom_h;
     pos->x = layout.horizontal_pad;
     pos->y = CONFIG_SCREEN_HEIGHT - *height - layout.bottom_pad;
+}
+
+/*
+ * The microphone's level for its bar, in decibels as a recording meter:
+ * speech sits far below full scale (peaks of a few thousand of 32767), and
+ * on a straight scale the bar barely moved. From MIC_BAR_FLOOR_DB below full
+ * scale (empty) to full scale (full).
+ */
+#define MIC_BAR_FLOOR_DB 42.0f
+
+static unsigned _ui_micBar(void)
+{
+    unsigned level = platform_getMicLevel(); /* Peak / 128, 0 to 255 */
+    if (level == 0)
+        return 0;
+    float db = 20.0f * log10f((float)level / 255.0f);
+    float bar = (db + MIC_BAR_FLOOR_DB) / MIC_BAR_FLOOR_DB * 255.0f;
+    return (bar <= 0.0f) ? 0 : (bar >= 255.0f) ? 255 : (unsigned)bar;
 }
 
 /**
@@ -466,7 +485,7 @@ void _ui_drawFmMain(ui_state_t *ui_state, bool memory)
                                  rssiToSlevel((rssi_t)(-127 + sql * 66 / 15));
     if (tx)
         _ui_mdMeter("SIG", slevel, 11, _ui_mdTraffic(slevel, 7, 4), mark, "MIC",
-                    platform_getMicLevel(), 255, mdTx);
+                    _ui_micBar(), 255, mdTx);
     else
         _ui_mdMeter("SIG", slevel, 11,
                     rx ? mdVoice : _ui_mdTraffic(slevel, 7, 4), mark, "SQL",
@@ -590,8 +609,7 @@ void _ui_drawM17Main(ui_state_t *ui_state, bool memory)
 
     unsigned slevel = rssiToSlevel(last_state.rssi);
     _ui_mdMeter("SIG", slevel, 11, call ? mdVoice : _ui_mdTraffic(slevel, 7, 4),
-                0, "MIC", tx ? platform_getMicLevel() : 0, 255,
-                tx ? mdTx : mdMuted);
+                0, "MIC", tx ? _ui_micBar() : 0, 255, tx ? mdTx : mdMuted);
 }
 #endif
 
@@ -1111,8 +1129,8 @@ static void _ui_drawDmrTx(bool memory, long long since)
     }
 
     /* The power set, of 5 W, and the microphone */
-    _ui_mdMeter("PWR", ch->power / 100, 50, mdTx, 0, "MIC",
-                platform_getMicLevel(), 255, mdTx);
+    _ui_mdMeter("PWR", ch->power / 100, 50, mdTx, 0, "MIC", _ui_micBar(), 255,
+                mdTx);
 }
 #endif
 
@@ -1366,3 +1384,211 @@ void _ui_drawDmrRecent(ui_state_t *ui_state)
 #endif /* CONFIG_DMR_RX */
 
 #endif /* CONFIG_UI_FM_SCREEN || CONFIG_DMR_RX */
+
+#ifdef UI_CALL_HISTORY
+/** @return the number of transmissions kept of a mode */
+int _ui_historyCount(uint8_t mode)
+{
+    struct replayInfo r;
+    int n = 0;
+    for (uint8_t i = 1; replay_info(i, &r); i++)
+        if (r.tag.mode == mode)
+            n++;
+    return n;
+}
+
+/**
+ * @return the replay index (1 the last) of the n-th transmission of a mode,
+ * newest first, or 0
+ */
+uint8_t _ui_historyAt(uint8_t mode, uint8_t n)
+{
+    struct replayInfo r;
+    uint8_t seen = 0;
+    for (uint8_t i = 1; replay_info(i, &r); i++) {
+        if (r.tag.mode != mode)
+            continue;
+        if (seen++ == n)
+            return i;
+    }
+    return 0;
+}
+
+/** @return the place of a transmission in its mode's list (0 the newest) */
+uint8_t _ui_historyPlace(uint8_t mode, uint8_t index)
+{
+    struct replayInfo r;
+    uint8_t place = 0;
+    for (uint8_t i = 1; i < index && replay_info(i, &r); i++)
+        if (r.tag.mode == mode)
+            place++;
+    return place;
+}
+
+/** Who a transmission was: the DMR caller and the called, the channel... */
+static void _ui_historyWho(char *buf, size_t len, const struct replayInfo *r)
+{
+    const struct replayTag *t = &r->tag;
+    char freq[16];
+
+    _ui_mdFreq(freq, sizeof(freq), t->hz);
+    if (t->mode == OPMODE_DMR && t->ids) {
+        char src[24], dst[24];
+        _ui_mdId(src, sizeof(src), t->src);
+        _ui_mdId(dst, sizeof(dst), t->dst);
+        snprintf(buf, len, "%s > %s%s", src, t->group ? "" : "to ", dst);
+    } else if (t->mode == OPMODE_M17 && t->from[0] != '\0') {
+        snprintf(buf, len, "%s > %s", t->from,
+                 (t->to[0] != '\0') ? t->to : "ALL");
+    } else if (t->channel[0] != '\0') {
+        snprintf(buf, len, "%s", t->channel);
+    } else if (t->hz != 0) {
+        snprintf(buf, len, "%s", freq);
+    } else {
+        snprintf(buf, len, "Received");
+    }
+}
+
+/** The mode of a transmission, as shown */
+static const char *_ui_historyMode(uint8_t mode)
+{
+    switch (mode) {
+        case OPMODE_FM:
+            return "FM";
+        case OPMODE_DMR:
+            return "DMR";
+        case OPMODE_M17:
+            return "M17";
+        case OPMODE_TETRA:
+            return "TETRA";
+        default:
+            return "";
+    }
+}
+
+void _ui_drawCallHistory(ui_state_t *ui_state)
+{
+    long long now = getTick();
+    struct replayStatus rs;
+    uint8_t mode = ui_state->history_mode;
+    int count = _ui_historyCount(mode);
+
+    replay_get(&rs);
+    gfx_clearScreen();
+    /* The mode's calls; * and # go to the other modes' */
+    gfx_print(layout.top_pos, layout.top_font, TEXT_ALIGN_CENTER, color_white,
+              "< %s calls >", _ui_historyMode(mode));
+
+    if (count == 0) {
+        gfx_print(layout.line3_pos, layout.line3_font, TEXT_ALIGN_CENTER,
+                  mdMuted, "Nothing heard yet");
+        return;
+    }
+
+    /* Two lines a transmission, the one picked on top, highlighted */
+    uint16_t h = gfx_getFontHeight(FONT_SIZE_8PT);
+    uint16_t hs = gfx_getFontHeight(FONT_SIZE_6PT);
+    uint16_t row = h + hs + 6;
+    uint8_t first = (ui_state->menu_selected < count) ?
+                        ui_state->menu_selected :
+                        (uint8_t)(count - 1);
+    point_t pos = { layout.horizontal_pad, (uint16_t)(layout.top_h + h + 4) };
+
+    for (uint8_t i = first; i < count; i++) {
+        if (pos.y + hs + 2 > CONFIG_SCREEN_HEIGHT)
+            break;
+        struct replayInfo r;
+        uint8_t index = _ui_historyAt(mode, i);
+        if (index == 0 || !replay_info(index, &r))
+            break;
+        char who[40], age[16], line[48];
+
+        if (i == first) {
+            point_t bar = { 0, (uint16_t)(pos.y - h - 2) };
+            gfx_drawRect(bar, CONFIG_SCREEN_WIDTH, row + 4, mdTrack, true);
+        }
+        bool playing = rs.playing && rs.index == index;
+        _ui_historyWho(who, sizeof(who), &r);
+        _ui_mdAge(age, sizeof(age), now - r.start);
+        gfx_print(pos, FONT_SIZE_8PT, TEXT_ALIGN_LEFT,
+                  playing ? mdVoice : mdGroup, "%s", who);
+        gfx_print(pos, FONT_SIZE_6PT, TEXT_ALIGN_RIGHT, mdMuted, "%s", age);
+
+        point_t sub = { pos.x, (uint16_t)(pos.y + hs + 3) };
+        snprintf(line, sizeof(line), "%s  %us%s%s", _ui_historyMode(r.tag.mode),
+                 r.seconds, r.whole ? "" : " (cut)",
+                 playing ? "  playing" : "");
+        gfx_print(sub, FONT_SIZE_6PT, TEXT_ALIGN_LEFT, mdMuted, "%s", line);
+        pos.y += row;
+    }
+}
+
+void _ui_drawCallHistoryDetail(ui_state_t *ui_state)
+{
+    long long now = getTick();
+    struct replayStatus rs;
+    struct replayInfo r;
+    char text[48], freq[16];
+
+    replay_get(&rs);
+    gfx_clearScreen();
+    gfx_print(layout.top_pos, layout.top_font, TEXT_ALIGN_CENTER, color_white,
+              "%s call", _ui_historyMode(ui_state->history_mode));
+    if (!replay_info(ui_state->history_index, &r)) {
+        gfx_print(layout.line3_pos, layout.line3_font, TEXT_ALIGN_CENTER,
+                  mdMuted, "No longer kept");
+        return;
+    }
+
+    point_t l1 = layout.line1_pos, l2 = layout.line2_pos;
+    point_t l3 = layout.line3_pos, l4 = layout.line4_pos;
+    const struct replayTag *t = &r.tag;
+
+    /* Line 1: who, large; line 2: where */
+    if (t->mode == OPMODE_DMR && t->ids) {
+        char src[24], dst[24];
+        _ui_mdId(src, sizeof(src), t->src);
+        _ui_mdId(dst, sizeof(dst), t->dst);
+        _ui_mdBigLine(l1, FONT_SIZE_12PT, 0, NULL, mdGroup, src, mdGroup);
+        snprintf(text, sizeof(text), "%s %s", t->group ? "TG" : "to", dst);
+        gfx_print(l2, layout.line2_font, TEXT_ALIGN_CENTER, color_white, "%s",
+                  text);
+    } else if (t->mode == OPMODE_M17 && t->from[0] != '\0') {
+        _ui_mdBigLine(l1, FONT_SIZE_12PT, 0, NULL, mdGroup, t->from, mdGroup);
+        gfx_print(l2, layout.line2_font, TEXT_ALIGN_CENTER, color_white,
+                  "to %s", (t->to[0] != '\0') ? t->to : "ALL");
+    } else {
+        _ui_historyWho(text, sizeof(text), &r);
+        _ui_mdBigLine(l1, FONT_SIZE_12PT, 0, NULL, mdGroup, text, mdGroup);
+        gfx_print(l2, layout.line2_font, TEXT_ALIGN_CENTER, color_white, "%s",
+                  _ui_historyMode(t->mode));
+    }
+
+    /* Line 3: where (the channel, else the frequency) and when */
+    struct mdPiece p[2];
+    char age[16];
+    _ui_mdFreq(freq, sizeof(freq), t->hz);
+    _ui_mdAge(age, sizeof(age), now - r.start);
+    snprintf(p[0].text, sizeof(p[0].text), "%s",
+             (t->mode == OPMODE_DMR && t->ids && t->channel[0] != '\0') ?
+                 t->channel :
+                 freq);
+    p[0].color = mdPlace;
+    snprintf(p[1].text, sizeof(p[1].text), "%s", age);
+    p[1].color = mdMuted;
+    _ui_mdPieces(l3, FONT_SIZE_8PT, p, 2);
+
+    /* Line 4: playing it, or its length */
+    bool playing = rs.playing && rs.index == ui_state->history_index;
+    char played[12], length[12];
+    _ui_mdDuration(played, sizeof(played), (long long)rs.played * 1000);
+    _ui_mdDuration(length, sizeof(length), (long long)r.seconds * 1000);
+    if (playing)
+        snprintf(text, sizeof(text), "Playing %s / %s", played, length);
+    else
+        snprintf(text, sizeof(text), "%s%s  Enter: play", length,
+                 r.whole ? "" : " cut");
+    gfx_print(l4, FONT_SIZE_8PT, TEXT_ALIGN_CENTER, playing ? mdVoice : mdMuted,
+              "%s", text);
+}
+#endif /* UI_CALL_HISTORY */

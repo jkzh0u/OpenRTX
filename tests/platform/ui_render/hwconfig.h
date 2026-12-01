@@ -43,3 +43,9 @@
 #define CONFIG_TETRA
 
 #endif /* HWCONFIG_H */
+
+/* As the C62: the start screen and About logo */
+#define CONFIG_SPLASH_LOGO "S U P E R\n6 2"
+
+/* As the C62: the wide battery icon with its charge */
+#define CONFIG_BATTERY_PERCENT_ICON

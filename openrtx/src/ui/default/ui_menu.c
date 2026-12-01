@@ -12,6 +12,9 @@
 #include "ui/ui_default.h"
 #include "core/roger_beep.h"
 #include "core/vox.h"
+#ifdef CONFIG_CHLIST
+#include "core/chlist.h"
+#endif
 #ifdef CONFIG_DMR_TX
 #include "protocols/DMR/DmrTx.h"
 #endif
@@ -196,8 +199,9 @@ static void _ui_printNameValue(point_t pos, color_t color, char *name,
         nameW = _ui_menuTextWidth(layout.menu_font, name);
     }
 
-    gfx_print(pos, layout.menu_font, TEXT_ALIGN_LEFT, color, name);
-    gfx_print(pos, valueFont, TEXT_ALIGN_RIGHT, color, value);
+    gfx_print(pos, layout.menu_font, TEXT_ALIGN_LEFT, color, "%s", name);
+    // As text: a value may hold a %
+    gfx_print(pos, valueFont, TEXT_ALIGN_RIGHT, color, "%s", value);
 }
 
 uint16_t _ui_listFirst(uint16_t sel, uint16_t rows, uint16_t count)
@@ -342,6 +346,12 @@ int _ui_getDisplayValueName(char *buf, uint8_t max_len, uint8_t index)
             sniprintf(buf, max_len, "%s",
                      display_timer_values[last_state.settings.dimTimer]);
             return 0;
+        case D_DIM_LEVEL: {
+            uint8_t pct = last_state.settings.dimLevel;
+            sniprintf(buf, max_len, "%u%%",
+                      (pct == 0) ? DIM_LEVEL_DEFAULT : pct);
+            return 0;
+        }
         case D_BATTERY:
             sniprintf(buf, max_len, "%s",
                      (last_state.settings.showBatteryIcon) ?
@@ -941,7 +951,7 @@ static void _ui_drawSelfTestKeys(ui_state_t *ui_state, point_t pos)
                   "Last: 0x%08lx", (unsigned long)last);
     else
         gfx_print(foot, FONT_SIZE_6PT, TEXT_ALIGN_CENTER, stMuted,
-                  "Press each key. Hold red to leave");
+                  "Press each key. Red twice to leave");
 }
 
 static void _ui_drawSelfTestRegs(ui_state_t *ui_state, point_t pos)
@@ -1078,6 +1088,12 @@ int _ui_getFMValueName(char* buf, uint8_t max_len, uint8_t index)
             break;
 #endif
 
+#ifdef CONFIG_MEMCH
+        case FM_MEMORY:
+            sniprintf(buf, max_len, "%u saved", memch_count());
+            break;
+#endif
+
 #ifdef CONFIG_VOX
         case FM_VOX:
             if (last_state.settings.voxLevel == 0)
@@ -1128,75 +1144,66 @@ int _ui_getFMValueName(char* buf, uint8_t max_len, uint8_t index)
 }
 
 #ifdef CONFIG_MEMCH
-int _ui_getMemoryEntryName(char *buf, uint8_t max_len, uint8_t index)
+/* Set by _ui_drawSettingsMemory() for the entry functions below */
+static const ui_state_t *memUi;
+
+/** A slot of the list: "M5  Home"; empty ones say so */
+static int _ui_getMemorySlotName(char *buf, uint8_t max_len, uint8_t index)
 {
-    if (index >= settings_memory_num)
+    if (index >= MEMCH_SLOTS)
         return -1;
-    sniprintf(buf, max_len, "%s", settings_memory_items[index]);
+    channel_t ch;
+    if (memch_read(index, &ch))
+        sniprintf(buf, max_len, "M%u %s", index + 1, ch.name);
+    else
+        sniprintf(buf, max_len, "M%u empty", index + 1);
     return 0;
 }
 
-/* Set by _ui_drawSettingsMemory() for the value names */
-static const ui_state_t *memUi;
-
-int _ui_getMemoryValueName(char *buf, uint8_t max_len, uint8_t index)
+/** Its frequency, on the right */
+static int _ui_getMemorySlotFreq(char *buf, uint8_t max_len, uint8_t index)
 {
-    if (index >= settings_memory_num || memUi == NULL)
+    if (index >= MEMCH_SLOTS)
         return -1;
-
-    uint8_t slot = memUi->mem_slot;
     channel_t ch;
-    bool used = memch_read(slot, &ch);
+    buf[0] = '\0';
+    if (memch_read(index, &ch))
+        sniprintf(buf, max_len, "%lu.%03lu",
+                  (unsigned long)(ch.rx_frequency / 1000000),
+                  (unsigned long)(ch.rx_frequency % 1000000 / 1000));
+    return 0;
+}
 
-    // What the last action did, on its line
-    if (memUi->mem_status != NULL && index == memUi->menu_selected
-        && index != MEM_SLOT) {
-        sniprintf(buf, max_len, "%s", memUi->mem_status);
-        return 0;
-    }
-
-    switch (index) {
-        case MEM_SLOT:
-            if (used)
-                sniprintf(buf, max_len, "M%u %.9s", slot + 1, ch.name);
-            else
-                sniprintf(buf, max_len, "M%u empty", slot + 1);
-            break;
-        case MEM_SAVE:
-            sniprintf(buf, max_len, "%s",
-                      (last_state.channel.mode != OPMODE_FM) ? "FM only"
-                      : used                                 ? "replace"
-                                                             : "");
-            break;
-        case MEM_RENAME:
-            sniprintf(buf, max_len, "%.10s", used ? ch.name : "");
-            break;
-        case MEM_DELETE:
-            sniprintf(buf, max_len, "%s",
-                      memUi->mem_delete_armed ? "again" : "");
-            break;
-    }
+/** The actions of the slot selected: Save alone for an empty one */
+static int _ui_getMemoryActionName(char *buf, uint8_t max_len, uint8_t index)
+{
+    bool used = memch_used(memUi->mem_slot);
+    if (index >= (used ? settings_memory_num : 1))
+        return -1;
+    uint8_t action = used ? index : MEM_SAVE;
+    if (action == MEM_SAVE && used)
+        sniprintf(buf, max_len, "Replace with current");
+    else if (action == MEM_DELETE && memUi->mem_delete_armed)
+        sniprintf(buf, max_len, "Green again: delete");
+    else
+        sniprintf(buf, max_len, "%s", settings_memory_items[action]);
     return 0;
 }
 
 void _ui_drawSettingsMemory(ui_state_t *ui_state)
 {
     gfx_clearScreen();
-    gfx_print(layout.top_pos, layout.top_font, TEXT_ALIGN_CENTER, color_white,
-              "Memory");
+    memUi = ui_state;
 
     if (ui_state->mem_naming) {
         // The name being typed, in a box, as the M17 callsign
+        gfx_print(layout.top_pos, layout.top_font, TEXT_ALIGN_CENTER,
+                  color_white, "Name of M%u", ui_state->mem_slot + 1);
         uint16_t rect_width = CONFIG_SCREEN_WIDTH - (layout.horizontal_pad * 2);
         uint16_t rect_height = (CONFIG_SCREEN_HEIGHT
                                 - (layout.top_h + layout.bottom_h)) / 2;
         point_t rect_origin = { (CONFIG_SCREEN_WIDTH - rect_width) / 2,
                                 (CONFIG_SCREEN_HEIGHT - rect_height) / 2 };
-        char title[16];
-        sniprintf(title, sizeof(title), "Name of M%u", ui_state->mem_slot + 1);
-        gfx_printLine(1, 4, layout.top_h, CONFIG_SCREEN_HEIGHT - layout.bottom_h,
-                      layout.horizontal_pad, layout.menu_font, TEXT_ALIGN_LEFT,
-                      color_white, title);
         gfx_drawRect(rect_origin, rect_width, rect_height, color_white, false);
         gfx_printLine(1, 1, layout.top_h, CONFIG_SCREEN_HEIGHT - layout.bottom_h,
                       layout.horizontal_pad, layout.menu_font,
@@ -1204,9 +1211,29 @@ void _ui_drawSettingsMemory(ui_state_t *ui_state)
         return;
     }
 
-    memUi = ui_state;
-    _ui_drawMenuListValue(ui_state, ui_state->menu_selected,
-                          _ui_getMemoryEntryName, _ui_getMemoryValueName);
+    if (ui_state->mem_actions) {
+        // What to do with the slot: its name on top
+        channel_t ch;
+        if (memch_read(ui_state->mem_slot, &ch))
+            gfx_print(layout.top_pos, layout.top_font, TEXT_ALIGN_CENTER,
+                      color_white, "M%u %.10s", ui_state->mem_slot + 1,
+                      ch.name);
+        else
+            gfx_print(layout.top_pos, layout.top_font, TEXT_ALIGN_CENTER,
+                      color_white, "M%u (empty)", ui_state->mem_slot + 1);
+        _ui_drawMenuList(ui_state->mem_action, _ui_getMemoryActionName);
+        return;
+    }
+
+    // The slots; the last action's result in the title for a moment
+    if (ui_state->mem_status != NULL)
+        gfx_print(layout.top_pos, layout.top_font, TEXT_ALIGN_CENTER,
+                  yellow_fab413, "%s", ui_state->mem_status);
+    else
+        gfx_print(layout.top_pos, layout.top_font, TEXT_ALIGN_CENTER,
+                  color_white, "Memory channels");
+    _ui_drawMenuListValue(ui_state, ui_state->mem_slot, _ui_getMemorySlotName,
+                          _ui_getMemorySlotFreq);
 }
 #endif
 
@@ -1487,13 +1514,107 @@ int _ui_getChannelName(char *buf, uint8_t max_len, uint8_t index)
     return result;
 }
 
+/*
+ * Menu > Channels, by mode: first the modes that have channels, then the
+ * channels of the one picked. Analog is FM.
+ */
+static const uint8_t channelModes[] = { OPMODE_FM, OPMODE_DMR, OPMODE_M17,
+                                        OPMODE_TETRA };
+static const char *channelModeNames[] = { "Analog", "DMR", "M17", "TETRA" };
+#define CHANNEL_MODES (sizeof(channelModes) / sizeof(channelModes[0]))
+/* Channels looked at, at most: the list, then the saved FM channels */
+#define CHANNELS_MAX 4096
+
+/** @return the number of channels of a mode */
+static int _ui_channelCountOfMode(uint8_t mode)
+{
+    channel_t ch;
+    int count = 0;
+    for (int i = 0; i < CHANNELS_MAX && cps_readChannel(&ch, i) != -1; i++)
+        if (ch.mode == mode)
+            count++;
+    return count;
+}
+
+int _ui_channelOfMode(uint8_t mode, uint8_t n)
+{
+    channel_t ch;
+    unsigned seen = 0;
+    for (int i = 0; i < CHANNELS_MAX && cps_readChannel(&ch, i) != -1; i++) {
+        if (ch.mode != mode)
+            continue;
+        if (seen++ == n)
+            return i;
+    }
+    return -1;
+}
+
+int _ui_channelModeAt(uint8_t n)
+{
+    unsigned seen = 0;
+    for (size_t m = 0; m < CHANNEL_MODES; m++) {
+        if (_ui_channelCountOfMode(channelModes[m]) == 0)
+            continue;
+        if (seen++ == n)
+            return channelModes[m];
+    }
+    return -1;
+}
+
+int _ui_channelModeIndex(uint8_t mode)
+{
+    for (uint8_t n = 0; n < CHANNEL_MODES; n++)
+        if (_ui_channelModeAt(n) == (int)mode)
+            return n;
+    return 0;
+}
+
+static const char *_ui_channelModeName(uint8_t mode)
+{
+    for (size_t m = 0; m < CHANNEL_MODES; m++)
+        if (channelModes[m] == mode)
+            return channelModeNames[m];
+    return "";
+}
+
+static int _ui_getChannelModeEntry(char *buf, uint8_t max_len, uint8_t index)
+{
+    int mode = _ui_channelModeAt(index);
+    if (mode < 0)
+        return -1;
+    sniprintf(buf, max_len, "%s (%d)", _ui_channelModeName((uint8_t)mode),
+              _ui_channelCountOfMode((uint8_t)mode));
+    return 0;
+}
+
+/* The mode whose channels are listed, for the entry function below */
+static uint8_t listedMode;
+
+static int _ui_getChannelOfModeName(char *buf, uint8_t max_len, uint8_t index)
+{
+    int i = _ui_channelOfMode(listedMode, index);
+    if (i < 0)
+        return -1;
+    return _ui_getChannelName(buf, max_len, (uint8_t)i);
+}
+
 int _ui_getContactName(char *buf, uint8_t max_len, uint8_t index)
 {
+#if defined(CONFIG_CHLIST) && defined(CONFIG_DMR_RX)
+    /* The DMR contacts of the channel list: name and ID */
+    uint32_t id;
+    const char *name;
+    if (!chlist_dmrContact(index, &id, &name))
+        return -1;
+    sniprintf(buf, max_len, "%s  %lu", name, (unsigned long)id);
+    return 0;
+#else
     contact_t contact;
     int result = cps_readContact(&contact, index);
     if(result != -1)
         sniprintf(buf, max_len, "%s", contact.name);
     return result;
+#endif
 }
 
 void _ui_drawMenuTop(ui_state_t* ui_state)
@@ -1519,12 +1640,54 @@ void _ui_drawMenuBank(ui_state_t* ui_state)
 void _ui_drawMenuChannel(ui_state_t* ui_state)
 {
     gfx_clearScreen();
-    // Print "Channel" on top bar
+    if (ui_state->channel_mode == 0) {
+        // The modes that have channels
+        gfx_print(layout.top_pos, layout.top_font, TEXT_ALIGN_CENTER,
+                  color_white, currentLanguage->channels);
+        _ui_drawMenuList(ui_state->menu_selected, _ui_getChannelModeEntry);
+        return;
+    }
+    // The channels of the mode picked
+    listedMode = ui_state->channel_mode - 1;
     gfx_print(layout.top_pos, layout.top_font, TEXT_ALIGN_CENTER,
-              color_white, currentLanguage->channels);
-    // Print channel entries
-    _ui_drawMenuList(ui_state->menu_selected, _ui_getChannelName);
+              color_white, "%s %s", _ui_channelModeName(listedMode),
+              currentLanguage->channels);
+    _ui_drawMenuList(ui_state->menu_selected, _ui_getChannelOfModeName);
 }
+
+#ifdef UI_CALL_HISTORY
+/* In ui_modes.c */
+extern int _ui_historyCount(uint8_t mode);
+
+/* Menu > Saved calls: each mode's calls; TETRA's are the calls list */
+const uint8_t callsMenuModes[] = { OPMODE_FM, OPMODE_DMR, OPMODE_M17 };
+static const char *callsMenuNames[] = { "FM", "DMR", "M17" };
+#define CALLS_MENU_MODES (sizeof(callsMenuModes) / sizeof(callsMenuModes[0]))
+
+int _ui_getCallsMenuEntry(char *buf, uint8_t max_len, uint8_t index)
+{
+    if (index < CALLS_MENU_MODES) {
+        sniprintf(buf, max_len, "%s calls (%d)", callsMenuNames[index],
+                  _ui_historyCount(callsMenuModes[index]));
+        return 0;
+    }
+#ifdef CONFIG_TETRA_CALLREC
+    if (index == CALLS_MENU_MODES) {
+        sniprintf(buf, max_len, "TETRA calls");
+        return 0;
+    }
+#endif
+    return -1;
+}
+
+void _ui_drawCallsMenu(ui_state_t *ui_state)
+{
+    gfx_clearScreen();
+    gfx_print(layout.top_pos, layout.top_font, TEXT_ALIGN_CENTER,
+              color_white, "Saved calls");
+    _ui_drawMenuList(ui_state->menu_selected, _ui_getCallsMenuEntry);
+}
+#endif
 
 void _ui_drawMenuContacts(ui_state_t* ui_state)
 {
@@ -1735,8 +1898,14 @@ void _ui_drawMenuAbout(ui_state_t* ui_state)
     {
         logo_pos.x = 0;
         logo_pos.y = CONFIG_SCREEN_HEIGHT / 5;
+#ifdef CONFIG_SPLASH_LOGO
+        // The firmware's own logo, as on the start screen
+        gfx_print(logo_pos, FONT_SIZE_12PT, TEXT_ALIGN_CENTER, yellow_fab413,
+                  CONFIG_SPLASH_LOGO);
+#else
         gfx_print(logo_pos, FONT_SIZE_12PT, TEXT_ALIGN_CENTER, yellow_fab413,
                   "O P N\nR T X");
+#endif
     }
     else
     {
