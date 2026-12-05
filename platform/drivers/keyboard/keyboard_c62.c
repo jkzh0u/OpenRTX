@@ -41,6 +41,10 @@ static const struct gpio_dt_spec *rows[] = { &col1, &col2, &col3, &col4,
 static const struct gpio_dt_spec sidekey = GPIO_DT_SPEC_GET_OR(SIDEKEY_NODE,
                                                                gpios, { 0 });
 
+/* Keys held from the computer, until remoteUntil (kbd_c62_remotePress()) */
+static volatile uint32_t remoteKeys;
+static volatile int64_t remoteUntil;
+
 static const uint32_t keyMap[] = { KEY_ENTER, KEY_UP,   KEY_DOWN, KEY_ESC,
                                    KEY_3,     KEY_4,    KEY_5,    KEY_6,
                                    KEY_7,     KEY_8,    KEY_9,    KEY_STAR,
@@ -113,5 +117,20 @@ keyboard_t kbd_getKeys()
         result |= KEY_MONI;
     }
 
+    // Keys pressed from the computer (PC link), held for a while: they go
+    // through the same scanning as the real ones, long presses included
+    if (remoteKeys != 0) {
+        if (k_uptime_get() < remoteUntil)
+            result |= remoteKeys;
+        else
+            remoteKeys = 0;
+    }
+
     return result;
+}
+
+void kbd_c62_remotePress(uint32_t keys, uint32_t ms)
+{
+    remoteUntil = k_uptime_get() + ms;
+    remoteKeys = keys;
 }

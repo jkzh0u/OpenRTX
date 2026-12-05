@@ -88,6 +88,12 @@ bool baseband_dump_send_text(const char *text, size_t len);
 void baseband_dump_pause(bool pause);
 
 /**
+ * With C62_BASEBAND_DUMP_TRIGGER: send the ring, a few seconds before this
+ * and after, once they are recorded. Ignored while a burst is pending.
+ */
+void baseband_dump_trigger(void);
+
+/**
  * @return true while recording is stopped by baseband_dump_pause().
  */
 bool baseband_dump_paused(void);

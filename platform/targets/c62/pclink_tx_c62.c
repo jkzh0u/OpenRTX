@@ -1,0 +1,209 @@
+/*
+ * SPDX-FileCopyrightText: Copyright 2020-2026 OpenRTX Contributors
+ *
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ */
+
+/*
+ * Transmitting from the computer (PC link, pclink_c62.h: "@p", "@a"): the
+ * computer's PTT keys the radio as its own would, and in FM the computer's
+ * microphone goes to the transmitter instead of the radio's: 8 kHz samples,
+ * through a ring here, out on a stream to SINK_RTX (the codec brings them
+ * to 48 kHz; the BK4819 adds its FM processing and the CTCSS).
+ *
+ * Safety: the PTT drops by itself when audio stops coming for
+ * TX_FAILSAFE_MS (a closed page, a pulled cable), and after TX_MAX_MS.
+ */
+
+#include <stdbool.h>
+#include <string.h>
+#include <zephyr/kernel.h>
+#include "core/audio_path.h"
+#include "core/audio_stream.h"
+#include "core/state.h"
+#include "rtx/rtx.h"
+#include "interfaces/remote_audio.h"
+#include "pclink_c62.h"
+
+#define TX_RATE 8000
+#define TX_HALF 160    /* 20 ms a block */
+#define TX_RING 4096   /* 0.5 s */
+#define TX_PREFILL 960 /* 120 ms kept ahead, for the cable's unevenness */
+#define TX_FAILSAFE_MS 500
+/* From the key-up, the first audio may take this long (the page starting
+ * its microphone, the radio keying up) */
+#define TX_FIRST_AUDIO_MS 1500
+#define TX_MAX_MS 180000
+#define FEED_STACK_SIZE 2048
+/* Above the OpenRTX threads, which never yield to each other (no time
+ * slicing): a block missed is a gap on the air */
+#define FEED_PRIORITY (K_LOWEST_APPLICATION_THREAD_PRIO - 2)
+
+static int16_t ring[TX_RING] __attribute__((section(".psram_section")));
+static volatile uint32_t ringHead; /* Written by the log sender (commands) */
+static volatile uint32_t ringTail; /* Written by the feeder */
+
+static volatile bool keyed;
+static bool readPrimed; /* remoteAudio_read(): the prefill is there */
+/* A read waits this long for its samples, the first one TX_PREFILL longer */
+#define READ_WAIT_MS 60
+static volatile int64_t keyStart;
+static volatile int64_t lastAudio;
+static volatile bool audioCame; /* Some audio since the key-up */
+
+static volatile bool feeding;
+static volatile bool stopFeed;
+static stream_sample_t txBuffer[2 * TX_HALF];
+
+static struct k_thread feeder;
+Z_KERNEL_STACK_DEFINE_IN(feederStack, FEED_STACK_SIZE,
+                         __attribute__((section(".psram_section"))));
+static struct k_sem feedStart;
+static bool started;
+
+void pclink_txKey(bool on)
+{
+    int64_t now = k_uptime_get();
+    if (on && !keyed) {
+        ringTail = ringHead; /* Nothing left over from before */
+        readPrimed = false;
+        keyStart = now;
+        lastAudio = now;
+        audioCame = false;
+        keyed = true;
+    } else if (!on) {
+        keyed = false;
+    }
+}
+
+void pclink_txAudio(const int16_t *samples, size_t n)
+{
+    if (!keyed)
+        return;
+    lastAudio = k_uptime_get();
+    audioCame = true;
+    uint32_t head = ringHead;
+    for (size_t i = 0; i < n && head - ringTail < TX_RING; i++)
+        ring[head++ % TX_RING] = samples[i];
+    ringHead = head;
+}
+
+bool pclink_remotePtt(void)
+{
+    if (!keyed)
+        return false;
+    int64_t now = k_uptime_get();
+    int64_t quiet = audioCame ? TX_FAILSAFE_MS : TX_FIRST_AUDIO_MS;
+    if (now - lastAudio > quiet || now - keyStart > TX_MAX_MS) {
+        keyed = false;
+        return false;
+    }
+    /* The modes that send the computer's speech; the others would send the
+     * radio's own microphone */
+    uint8_t mode = state.channel.mode;
+#ifdef CONFIG_DMR_TX_VOICE
+    if (mode == OPMODE_DMR)
+        return true;
+#endif
+    return mode == OPMODE_FM;
+}
+
+bool remoteAudio_active(void)
+{
+    return pclink_remotePtt();
+}
+
+void remoteAudio_startTx(void)
+{
+    if (!started || feeding)
+        return;
+    stopFeed = false;
+    feeding = true;
+    k_sem_give(&feedStart);
+}
+
+void remoteAudio_stopTx(void)
+{
+    stopFeed = true;
+}
+
+void remoteAudio_read(int16_t *samples, size_t n)
+{
+    int64_t deadline = k_uptime_get() + READ_WAIT_MS;
+    size_t want = readPrimed ? n : TX_PREFILL;
+    if (!readPrimed)
+        deadline += TX_PREFILL * 1000 / TX_RATE;
+    while (ringHead - ringTail < want && k_uptime_get() < deadline)
+        k_msleep(5);
+    if (ringHead - ringTail >= want)
+        readPrimed = true;
+
+    size_t got = 0;
+    while (got < n && ringHead != ringTail)
+        samples[got++] = ring[ringTail++ % TX_RING];
+    /* Ran dry: silence, and the prefill again before the next */
+    if (got < n)
+        readPrimed = false;
+    while (got < n)
+        samples[got++] = 0;
+}
+
+/**
+ * The stream to the transmitter, for one transmission: the ring's samples,
+ * once TX_PREFILL of them are there, else silence.
+ */
+static void feed(void)
+{
+    pathId path = audioPath_request(SOURCE_MCU, SINK_RTX, PRIO_TX);
+    if (path < 0)
+        return;
+    memset(txBuffer, 0, sizeof(txBuffer));
+    streamId stream = audioStream_start(path, txBuffer, 2 * TX_HALF, TX_RATE,
+                                        STREAM_OUTPUT | BUF_CIRC_DOUBLE);
+    if (stream < 0) {
+        audioPath_release(path);
+        return;
+    }
+
+    bool primed = false;
+    while (!stopFeed) {
+        stream_sample_t *out = outputStream_getIdleBuffer(stream);
+        if (out == NULL)
+            break;
+        for (size_t i = 0; i < TX_HALF; i++) {
+            uint32_t avail = ringHead - ringTail;
+            if (!primed && avail >= TX_PREFILL)
+                primed = true;
+            if (primed && avail == 0)
+                primed = false; /* Ran dry: wait for the prefill again */
+            out[i] = primed ? ring[ringTail++ % TX_RING] : 0;
+        }
+        if (!outputStream_sync(stream, true))
+            break;
+    }
+    audioStream_stop(stream);
+    audioPath_release(path);
+}
+
+static void feederMain(void *a, void *b, void *c)
+{
+    (void)a;
+    (void)b;
+    (void)c;
+    for (;;) {
+        k_sem_take(&feedStart, K_FOREVER);
+        feed();
+        feeding = false;
+    }
+}
+
+void pclink_txInit(void)
+{
+    if (started)
+        return;
+    k_sem_init(&feedStart, 0, 1);
+    k_thread_create(&feeder, feederStack, K_THREAD_STACK_SIZEOF(feederStack),
+                    feederMain, NULL, NULL, NULL, FEED_PRIORITY, 0, K_NO_WAIT);
+    k_thread_name_set(&feeder, "pctx");
+    started = true;
+}

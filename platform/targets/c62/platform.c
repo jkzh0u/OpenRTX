@@ -22,6 +22,9 @@
 #include "drivers/SPI/spi_zephyr.h"
 #include "controller.h"
 #include "dsp.h"
+#ifdef C62_PCLINK_CMD
+#include "pclink_c62.h"
+#endif
 
 static const hwInfo_t hwInfo = {
     .name = "c62",
@@ -130,6 +133,10 @@ void platform_init_csk6()
 
     // Configure the PTT key as input with pull-up
     gpio_pin_configure_dt(&button_ptt, GPIO_INPUT);
+#ifdef C62_PCLINK_CMD
+    /* The PTT pad also takes the PC link's commands */
+    pclink_padInit();
+#endif
 
     // Configure light pins as outputs and set initial state
     gpio_pin_configure_dt(&led_white, GPIO_OUTPUT_INACTIVE);
@@ -258,6 +265,14 @@ bool platform_getPttStatus()
 #ifdef C62_REMOTE
     /* The PTT pad carries the remote control's UART RX */
     return false;
+#endif
+#ifdef C62_PCLINK_CMD
+    /* The computer's PTT, while its audio keeps coming */
+    if (pclink_remotePtt())
+        return true;
+    /* The button, as the pad watcher reads it (2 ms): pressed only when
+     * the pad is held low, not when the computer's data goes past */
+    return pclink_pttDown();
 #endif
     return gpio_pin_get_dt(&button_ptt);
 }

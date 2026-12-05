@@ -93,6 +93,9 @@ extern "C" {
 #define CONFIG_UI_CALLS_SECTION ".psram_section"
 #define CONFIG_CODEC2_STACK_SECTION ".psram_section"
 #define CONFIG_DMR_SECTION ".psram_section"
+/* The screen's drawing calls for the PC link (graphics.c), in PSRAM */
+#define CONFIG_GFX_DISPLAY_LIST
+#define CONFIG_GFX_DL_SECTION ".psram_section"
 
 /* Battery type */
 #define CONFIG_BAT_LIION

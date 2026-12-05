@@ -15,6 +15,9 @@
 #include "core/vox.h"
 #include "core/bcast.h"
 #include "core/dtmf.h"
+#ifdef CONFIG_REMOTE_AUDIO
+#include "interfaces/remote_audio.h"
+#endif
 #include "core/replay.h"
 #include "interfaces/audio.h"
 #include "core/audio_path.h"
@@ -72,6 +75,9 @@ void OpMode_FM::enable()
  * tells the channel's squelch.
  */
 static bool audioOpen;
+#ifdef CONFIG_REMOTE_AUDIO
+static bool remoteTx; // This transmission is the computer's
+#endif
 #ifdef CONFIG_DTMF
 /* The DTMF key being sent, 0 for none */
 static char dtmfSending;
@@ -399,6 +405,16 @@ void OpMode_FM::update(rtxStatus_t *const status, const bool newCfg)
             playTalkPermit(state.settings.talkPermit);
         #endif
 
+        #ifdef CONFIG_REMOTE_AUDIO
+        // A computer's PTT: its microphone, not the radio's
+        remoteTx = remoteAudio_active();
+        if(remoteTx)
+        {
+            txAudioPath = -1;
+            remoteAudio_startTx();
+        }
+        else
+        #endif
         txAudioPath = audioPath_request(SOURCE_MIC, SINK_RTX, PRIO_TX);
         radio_enableTx();
 
@@ -435,6 +451,13 @@ void OpMode_FM::update(rtxStatus_t *const status, const bool newCfg)
         rogerBeep_play(state.settings.rogerBeep, radio_setTxTone);
         #endif
 
+        #ifdef CONFIG_REMOTE_AUDIO
+        if(remoteTx)
+        {
+            remoteAudio_stopTx();
+            remoteTx = false;
+        }
+        #endif
         audioPath_release(txAudioPath);
         radio_disableRtx();
 

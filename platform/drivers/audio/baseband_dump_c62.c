@@ -31,7 +31,9 @@
 #define C62_BASEBAND_DUMP_BURST 1
 #endif
 
+#ifndef BBDUMP_RING_SIZE
 #define BBDUMP_RING_SIZE (1024 * 1024) /* PSRAM; a power of two */
+#endif
 #define BBDUMP_PACKET_SAMPLES 240      /* 5 ms */
 #define BBDUMP_HEADER_SIZE 22
 #define BBDUMP_CRC_SIZE 2
@@ -75,6 +77,17 @@ static uint32_t sample_index; /* Index of pending[0] */
 static uint16_t sequence;
 static uint16_t next_flags = BBDUMP_FLAG_RESTART;
 static bool burst_hold;
+#ifdef C62_BASEBAND_DUMP_TRIGGER
+/*
+ * Triggered bursts: the ring is recorded round and round, the oldest
+ * packets dropped, and nothing is sent until baseband_dump_trigger(); then
+ * TRIGGER_AFTER more packets are recorded and the whole ring is sent.
+ */
+#define TRIGGER_AFTER 800              /* Packets after the trigger: 4 s */
+static volatile bool trigger_armed = true;
+static volatile uint32_t trigger_left; /* Packets still to record, 0: none */
+static volatile bool trigger_sending;
+#endif
 static bool active;
 static volatile bool paused; /* Remote control: no samples recorded */
 
@@ -175,6 +188,24 @@ static void emit_packet(void)
     sample_index += BBDUMP_PACKET_SAMPLES;
 
     uint32_t used = ring_head - ring_tail;
+#ifdef C62_BASEBAND_DUMP_TRIGGER
+    if (trigger_sending) {
+        /* Wait until the burst has been sent, then record round again */
+        if (used != 0)
+            return;
+        trigger_sending = false;
+        trigger_armed = true;
+        next_flags |= BBDUMP_FLAG_RESTART;
+        put16(p + 14, next_flags);
+        put16(p + BBDUMP_HEADER_SIZE + BBDUMP_PAYLOAD_SIZE,
+              crc16(p + 4, BBDUMP_HEADER_SIZE - 4 + BBDUMP_PAYLOAD_SIZE));
+    }
+    while (BBDUMP_RING_SIZE - used < BBDUMP_PACKET_SIZE) {
+        /* Round and round: drop the oldest packet */
+        ring_tail += BBDUMP_PACKET_SIZE;
+        used -= BBDUMP_PACKET_SIZE;
+    }
+#endif
     if (burst_hold) {
         /* Burst mode: wait until the previous burst has been sent */
         if (used != 0)
@@ -198,6 +229,20 @@ static void emit_packet(void)
     compiler_barrier();
     ring_head += BBDUMP_PACKET_SIZE;
     next_flags = 0;
+#ifdef C62_BASEBAND_DUMP_TRIGGER
+    if (trigger_left > 0 && --trigger_left == 0)
+        trigger_sending = true;
+#endif
+}
+
+void baseband_dump_trigger(void)
+{
+#ifdef C62_BASEBAND_DUMP_TRIGGER
+    if (trigger_armed) {
+        trigger_armed = false;
+        trigger_left = TRIGGER_AFTER;
+    }
+#endif
 }
 
 bool baseband_dump_recording(void)
@@ -262,6 +307,12 @@ static void sender_main(void *a, void *b, void *c)
         }
 
         uint32_t used = ring_head - ring_tail;
+#ifdef C62_BASEBAND_DUMP_TRIGGER
+        /* Only a triggered burst goes out; meanwhile the producer owns the
+         * tail. A sample packet half sent finishes first. */
+        if (!trigger_sending && in_packet == 0)
+            used = 0;
+#endif
         if (used == 0) {
             k_sleep(K_MSEC(1));
             continue;

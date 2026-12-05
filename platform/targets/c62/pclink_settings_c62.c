@@ -1,0 +1,434 @@
+/*
+ * SPDX-FileCopyrightText: Copyright 2020-2026 OpenRTX Contributors
+ *
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ */
+
+/*
+ * The radio's settings over the PC link: read as "key=value" text (the
+ * settings packet, pclink_c62.h) and set by the "@s" command. A setting
+ * changed here is changed as in the menus: state.settings, saved to flash a
+ * few seconds later (saveOnChange(), state.c), and ui_settingsChanged()
+ * applies the ones that need it (backlight, rtx).
+ *
+ * Only the settings built in are listed: the page shows what it is sent.
+ * Every value is checked against the menu's own range.
+ */
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <zephyr/kernel.h>
+#include "core/state.h"
+#include "core/settings.h"
+#include "core/ui.h"
+#include "core/voicePrompts.h"
+#include "rtx/rtx.h"
+#ifdef CONFIG_ROGER_BEEP
+#include "core/roger_beep.h"
+#endif
+#ifdef CONFIG_VOX
+#include "core/vox.h"
+#endif
+#ifdef CONFIG_TETRA_CALLREC
+#include "protocols/TETRA/TetraCallRec.h"
+#endif
+#include "pclink_c62.h"
+
+enum kind {
+    NUMBER, /* min to max */
+    ON,     /* 1 on, 0 off */
+    SAVED,  /* a mode's bit in saveModes */
+};
+
+/* One setting: its key on the link, its range, and how to reach it */
+struct item {
+    const char *key;
+    uint8_t kind;
+    uint32_t min;
+    uint32_t max;
+    uint8_t mode; /* SAVED: the OPMODE_ */
+};
+
+/* The keys, as the page knows them (C62Settings on the website) */
+static const struct item items[] = {
+    /* Display */
+    { "bri", NUMBER, 5, 100, 0 },
+    { "tmr", NUMBER, TIMER_OFF, TIMER_1H, 0 },
+    { "dimt", NUMBER, TIMER_OFF, TIMER_1H, 0 },
+    { "diml", NUMBER, 0, DIM_LEVEL_MAX, 0 },
+    { "bat", NUMBER, 0, 3, 0 },
+/* Radio: every mode */
+#ifdef CONFIG_ROGER_BEEP
+    { "tp", NUMBER, 0, TALK_PERMIT_STYLES - 1, 0 },
+    { "rog", NUMBER, 0, ROGER_BEEP_STYLES - 1, 0 },
+#endif
+#ifdef CONFIG_VOX
+    { "vox", NUMBER, 0, VOX_LEVELS, 0 },
+    { "voxd", NUMBER, 0, VOX_DELAYS - 1, 0 },
+#endif
+#ifdef CONFIG_SCAN
+    { "scanr", NUMBER, 0, 2, 0 },
+    { "scanall", ON, 0, 1, 0 },
+#endif
+    /* FM */
+    { "sql", NUMBER, 0, 15, 0 },
+#ifdef CONFIG_DTMF
+    { "hash", NUMBER, 0, 1, 0 },
+#endif
+#ifdef CONFIG_TETRA_CALLREC
+    { "fmsave", SAVED, 0, 1, OPMODE_FM },
+#endif
+/* M17 */
+#ifdef CONFIG_M17
+    { "can", NUMBER, 0, 15, 0 },
+    { "canrx", ON, 0, 1, 0 },
+#ifdef CONFIG_TETRA_CALLREC
+    { "m17save", SAVED, 0, 1, OPMODE_M17 },
+#endif
+#endif
+/* TETRA: on means the feature is on (the settings store "off" bits) */
+#ifdef CONFIG_TETRA
+    { "tfol", ON, 0, 1, 0 },
+    { "tjoin", ON, 0, 1, 0 },
+    { "troam", ON, 0, 1, 0 },
+    { "talarm", ON, 0, 1, 0 },
+    { "tkeep", ON, 0, 1, 0 },
+    { "tlast", ON, 0, 1, 0 },
+#ifdef CONFIG_TETRA_CALLREC
+    { "tsave", NUMBER, 0, CALLREC_MODES - 1, 0 },
+#endif
+#ifdef CONFIG_TETRA_AFC
+    { "tafc", ON, 0, 1, 0 },
+#endif
+#endif
+/* DMR */
+#ifdef CONFIG_DMR_RX
+    { "slot", NUMBER, 0, 2, 0 },
+    { "cc", NUMBER, 0, 16, 0 },
+#ifdef CONFIG_TETRA_CALLREC
+    { "dsave", SAVED, 0, 1, OPMODE_DMR },
+#endif
+#ifdef CONFIG_DMR_TX
+    { "dtxcc", NUMBER, 0, 16, 0 },
+    { "dtxtg", NUMBER, 0, 16777215, 0 },
+    { "dtxid", NUMBER, 0, 16777215, 0 },
+#endif
+#endif
+/* NXDN */
+#ifdef CONFIG_NXDN_RX
+    { "nran", NUMBER, 0, 64, 0 },
+    { "nfol", ON, 0, 1, 0 },
+    { "nhide", ON, 0, 1, 0 },
+#ifdef CONFIG_NXDN_TX
+    { "ntxran", NUMBER, 0, 64, 0 },
+    { "ntxtg", NUMBER, 0, 65535, 0 },
+    { "ntxid", NUMBER, 0, 65535, 0 },
+#endif
+#ifdef CONFIG_TETRA_CALLREC
+    { "nsave", SAVED, 0, 1, OPMODE_NXDN },
+#endif
+#endif
+    /* Accessibility */
+    { "latch", ON, 0, 1, 0 },
+    { "vp", NUMBER, vpNone, vpHigh, 0 },
+    { "phon", ON, 0, 1, 0 },
+};
+
+#define ITEMS (sizeof(items) / sizeof(items[0]))
+
+/* Callsign and M17 meta text: printable, no tab (the link's separator) */
+#define CALLSIGN_MAX (sizeof(((settings_t *)0)->callsign) - 1)
+#define META_MAX (sizeof(((settings_t *)0)->M17_meta_text) - 1)
+
+/* The value of an item, from a copy of the settings */
+static uint32_t get(const settings_t *s, const struct item *it)
+{
+    const char *k = it->key;
+    if (it->kind == SAVED)
+        return (s->saveModes >> it->mode) & 1;
+    if (!strcmp(k, "bri"))
+        return s->brightness;
+    if (!strcmp(k, "tmr"))
+        return s->display_timer;
+    if (!strcmp(k, "dimt"))
+        return s->dimTimer;
+    if (!strcmp(k, "diml"))
+        return s->dimLevel;
+    if (!strcmp(k, "bat"))
+        return s->batteryStyle;
+    if (!strcmp(k, "sql"))
+        return s->sqlLevel;
+#ifdef CONFIG_ROGER_BEEP
+    if (!strcmp(k, "tp"))
+        return s->talkPermit;
+    if (!strcmp(k, "rog"))
+        return s->rogerBeep;
+#endif
+#ifdef CONFIG_SCAN
+    if (!strcmp(k, "scanr"))
+        return s->scanResume;
+    if (!strcmp(k, "scanall"))
+        return s->scanAllModes;
+#endif
+#ifdef CONFIG_VOX
+    if (!strcmp(k, "vox"))
+        return s->voxLevel;
+    if (!strcmp(k, "voxd"))
+        return s->voxDelay;
+#endif
+#ifdef CONFIG_DTMF
+    if (!strcmp(k, "hash"))
+        return s->txHash1750;
+#endif
+#ifdef CONFIG_M17
+    if (!strcmp(k, "can"))
+        return s->m17_can;
+    if (!strcmp(k, "canrx"))
+        return s->m17_can_rx;
+#endif
+#ifdef CONFIG_TETRA
+    if (!strcmp(k, "tfol"))
+        return !s->tetraFollowOff;
+    if (!strcmp(k, "tjoin"))
+        return !s->tetraJoinOff;
+    if (!strcmp(k, "troam"))
+        return !s->tetraRoamOff;
+    if (!strcmp(k, "talarm"))
+        return !s->tetraAlarmOff;
+    if (!strcmp(k, "tkeep"))
+        return !s->tetraFilterReset;
+    if (!strcmp(k, "tlast"))
+        return !s->tetraLastCallOff;
+#ifdef CONFIG_TETRA_CALLREC
+    if (!strcmp(k, "tsave"))
+        return s->tetraSaveCalls;
+#endif
+#ifdef CONFIG_TETRA_AFC
+    if (!strcmp(k, "tafc"))
+        return !s->tetraAfcOff;
+#endif
+#endif
+#ifdef CONFIG_DMR_RX
+    if (!strcmp(k, "slot"))
+        return s->dmrSlotFilter;
+    if (!strcmp(k, "cc"))
+        return s->dmrColourCode;
+#ifdef CONFIG_DMR_TX
+    if (!strcmp(k, "dtxcc"))
+        return s->dmrTxCc;
+    if (!strcmp(k, "dtxtg"))
+        return s->dmrTxTg;
+    if (!strcmp(k, "dtxid"))
+        return s->dmrTxId;
+#endif
+#endif
+#ifdef CONFIG_NXDN_RX
+    if (!strcmp(k, "nran"))
+        return s->nxdnRan;
+    if (!strcmp(k, "nfol"))
+        return !s->nxdnNoFollow;
+    if (!strcmp(k, "nhide"))
+        return s->nxdnHideEnc;
+#ifdef CONFIG_NXDN_TX
+    if (!strcmp(k, "ntxran"))
+        return s->nxdnTxRan;
+    if (!strcmp(k, "ntxtg"))
+        return s->nxdnTxTg;
+    if (!strcmp(k, "ntxid"))
+        return s->nxdnTxId;
+#endif
+#endif
+    if (!strcmp(k, "latch"))
+        return s->macroMenuLatch;
+    if (!strcmp(k, "vp"))
+        return s->vpLevel;
+    if (!strcmp(k, "phon"))
+        return s->vpPhoneticSpell;
+    return 0;
+}
+
+/* Set an item, the value already in its range; state_mutex held */
+static void set(settings_t *s, const struct item *it, uint32_t v)
+{
+    const char *k = it->key;
+    if (it->kind == SAVED) {
+        if (v)
+            s->saveModes |= (uint8_t)(1u << it->mode);
+        else
+            s->saveModes &= (uint8_t) ~(1u << it->mode);
+        return;
+    }
+    if (!strcmp(k, "bri"))
+        s->brightness = v;
+    else if (!strcmp(k, "tmr"))
+        s->display_timer = v;
+    else if (!strcmp(k, "dimt"))
+        s->dimTimer = v;
+    else if (!strcmp(k, "diml"))
+        /* 0 is the default level; else at least the menu's lowest */
+        s->dimLevel = (v != 0 && v < DIM_LEVEL_MIN) ? DIM_LEVEL_MIN : v;
+    else if (!strcmp(k, "bat"))
+        s->batteryStyle = v;
+    else if (!strcmp(k, "sql"))
+        s->sqlLevel = v;
+#ifdef CONFIG_ROGER_BEEP
+    else if (!strcmp(k, "tp"))
+        s->talkPermit = v;
+    else if (!strcmp(k, "rog"))
+        s->rogerBeep = v;
+#endif
+#ifdef CONFIG_SCAN
+    else if (!strcmp(k, "scanr"))
+        s->scanResume = v;
+    else if (!strcmp(k, "scanall"))
+        s->scanAllModes = v;
+#endif
+#ifdef CONFIG_VOX
+    else if (!strcmp(k, "vox"))
+        s->voxLevel = v;
+    else if (!strcmp(k, "voxd"))
+        s->voxDelay = v;
+#endif
+#ifdef CONFIG_DTMF
+    else if (!strcmp(k, "hash"))
+        s->txHash1750 = v;
+#endif
+#ifdef CONFIG_M17
+    else if (!strcmp(k, "can"))
+        s->m17_can = v;
+    else if (!strcmp(k, "canrx"))
+        s->m17_can_rx = v;
+#endif
+#ifdef CONFIG_TETRA
+    else if (!strcmp(k, "tfol"))
+        s->tetraFollowOff = !v;
+    else if (!strcmp(k, "tjoin"))
+        s->tetraJoinOff = !v;
+    else if (!strcmp(k, "troam"))
+        s->tetraRoamOff = !v;
+    else if (!strcmp(k, "talarm"))
+        s->tetraAlarmOff = !v;
+    else if (!strcmp(k, "tkeep"))
+        s->tetraFilterReset = !v;
+    else if (!strcmp(k, "tlast"))
+        s->tetraLastCallOff = !v;
+#ifdef CONFIG_TETRA_CALLREC
+    else if (!strcmp(k, "tsave"))
+        s->tetraSaveCalls = v;
+#endif
+#ifdef CONFIG_TETRA_AFC
+    else if (!strcmp(k, "tafc"))
+        s->tetraAfcOff = !v;
+#endif
+#endif
+#ifdef CONFIG_DMR_RX
+    else if (!strcmp(k, "slot"))
+        s->dmrSlotFilter = v;
+    else if (!strcmp(k, "cc"))
+        s->dmrColourCode = v;
+#ifdef CONFIG_DMR_TX
+    else if (!strcmp(k, "dtxcc"))
+        s->dmrTxCc = v;
+    else if (!strcmp(k, "dtxtg"))
+        s->dmrTxTg = v;
+    else if (!strcmp(k, "dtxid"))
+        s->dmrTxId = v;
+#endif
+#endif
+#ifdef CONFIG_NXDN_RX
+    else if (!strcmp(k, "nran"))
+        s->nxdnRan = v;
+    else if (!strcmp(k, "nfol"))
+        s->nxdnNoFollow = !v;
+    else if (!strcmp(k, "nhide"))
+        s->nxdnHideEnc = v;
+#ifdef CONFIG_NXDN_TX
+    else if (!strcmp(k, "ntxran"))
+        s->nxdnTxRan = v;
+    else if (!strcmp(k, "ntxtg"))
+        s->nxdnTxTg = v;
+    else if (!strcmp(k, "ntxid"))
+        s->nxdnTxId = v;
+#endif
+#endif
+    else if (!strcmp(k, "latch"))
+        s->macroMenuLatch = v;
+    else if (!strcmp(k, "vp"))
+        s->vpLevel = v;
+    else if (!strcmp(k, "phon"))
+        s->vpPhoneticSpell = v;
+}
+
+size_t pclink_settingsText(char *buf, size_t cap)
+{
+    settings_t s;
+    pthread_mutex_lock(&state_mutex);
+    s = state.settings;
+    pthread_mutex_unlock(&state_mutex);
+
+    size_t n = 0;
+    for (size_t i = 0; i < ITEMS && n < cap; i++) {
+        int w = snprintf(buf + n, cap - n, "%s%s=%lu", n ? "\t" : "",
+                         items[i].key, (unsigned long)get(&s, &items[i]));
+        if (w < 0 || (size_t)w >= cap - n)
+            return n;
+        n += w;
+    }
+#ifdef CONFIG_M17
+    s.callsign[CALLSIGN_MAX] = '\0';
+    s.M17_meta_text[META_MAX] = '\0';
+    int w = snprintf(buf + n, cap - n, "\tcall=%s\tmeta=%s", s.callsign,
+                     s.M17_meta_text);
+    if (w > 0 && (size_t)w < cap - n)
+        n += w;
+#endif
+    return n;
+}
+
+/* Printable ASCII, no tab, at most max characters */
+static bool textOk(const char *v, size_t max)
+{
+    size_t len = strlen(v);
+    if (len > max)
+        return false;
+    for (size_t i = 0; i < len; i++)
+        if (v[i] < 0x20 || v[i] > 0x7e)
+            return false;
+    return true;
+}
+
+bool pclink_settingsSet(const char *key, const char *value)
+{
+#ifdef CONFIG_M17
+    bool call = !strcmp(key, "call");
+    if (call || !strcmp(key, "meta")) {
+        size_t max = call ? CALLSIGN_MAX : META_MAX;
+        if (!textOk(value, max) || (call && value[0] == '\0'))
+            return false;
+        pthread_mutex_lock(&state_mutex);
+        char *to = call ? state.settings.callsign :
+                          state.settings.M17_meta_text;
+        memset(to, 0, max + 1);
+        memcpy(to, value, strlen(value));
+        pthread_mutex_unlock(&state_mutex);
+        ui_settingsChanged();
+        return true;
+    }
+#endif
+    for (size_t i = 0; i < ITEMS; i++) {
+        if (strcmp(key, items[i].key))
+            continue;
+        char *end;
+        unsigned long v = strtoul(value, &end, 10);
+        if (end == value || *end != '\0' || v < items[i].min
+            || v > items[i].max)
+            return false;
+        pthread_mutex_lock(&state_mutex);
+        set(&state.settings, &items[i], (uint32_t)v);
+        pthread_mutex_unlock(&state_mutex);
+        ui_settingsChanged();
+        return true;
+    }
+    return false;
+}

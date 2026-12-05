@@ -95,6 +95,13 @@ option(C62_TETRA_ROAM "TETRA cell tracking" ON)
 #   TetraLog.h and scripts/c62_log.py. It uses the same UART as
 #   C62_BASEBAND_DUMP: build with one or the other.
 option(C62_TETRA_LOG "TETRA receive log over UART" ON)
+# C62_PCLINK: send what the speaker plays (8 kHz IMA ADPCM) and what is being
+#   received (mode, talkgroup, names...) to a computer over the programming
+#   cable, between the TETRA log's lines, for a page in the browser
+#   (platform/targets/c62/pclink_c62.h). Needs C62_TETRA_LOG, which sends it.
+#   The computer can change the mode too: its commands come in on the PTT
+#   pad, which stays the PTT while the button is pressed.
+option(C62_PCLINK "Speaker audio and call status to a PC over the cable" ON)
 set(C62_TETRA_LOG_HISTORY 262144 CACHE STRING
     "TETRA log kept in PSRAM, bytes")
 # C62_DMR: DMR receive mode ("D" after T under key 5): who calls whom on each
@@ -227,6 +234,20 @@ if(C62_TETRA)
       ${OPENRTX_ROOT}/platform/targets/c62/tetra_log_c62.c)
     target_compile_definitions(app PRIVATE CONFIG_TETRA_LOG
       C62_TETRA_LOG_HISTORY=${C62_TETRA_LOG_HISTORY})
+    if(C62_PCLINK)
+      target_sources(app PRIVATE
+        ${OPENRTX_ROOT}/platform/targets/c62/pclink_c62.c)
+      target_compile_definitions(app PRIVATE C62_PCLINK)
+      # Commands from the computer on the PTT pad; C62_REMOTE has it already
+      if(NOT C62_REMOTE)
+        target_sources(app PRIVATE
+          ${OPENRTX_ROOT}/platform/targets/c62/pclink_cmd_c62.c
+          ${OPENRTX_ROOT}/platform/targets/c62/pclink_settings_c62.c
+          ${OPENRTX_ROOT}/platform/targets/c62/pclink_tx_c62.c)
+        target_compile_definitions(app PRIVATE C62_PCLINK_CMD
+                                   CONFIG_REMOTE_AUDIO)
+      endif()
+    endif()
   endif()
 
   if(C62_TETRA_SPEECH)
