@@ -15,6 +15,9 @@
 #include <zephyr/sys/sys_io.h>
 #include <hwconfig.h>
 #include "csk6_codec.h"
+#ifdef C62_PCLINK
+#include "pclink_c62.h"
+#endif
 #include "AudioSystem.h"
 #include "AudioTrack.h"
 #include "AudioRecord.h"
@@ -57,6 +60,8 @@ LOG_MODULE_REGISTER(csk6_codec, LOG_LEVEL_INF);
 #define NO_SOURCE (-1)
 /* Above the rtx thread, below the UI: it paces the DSP streams */
 #define WORKER_PRIORITY 5
+/* Kept queued at the DSP beyond a frame, ms: the worker's jitter */
+#define PLAY_MARGIN_MS 6
 #define WORKER_STACK_SIZE (48 * 1024)
 
 /* FM passthrough only: bridge separately available capture/playback frames. */
@@ -180,6 +185,12 @@ static bool mic_monitor;
 static volatile uint8_t mic_level;
 static int64_t playback_deadline;
 static uint32_t playback_fraction;
+/* The speaker's DSP FIFO, for the log (csk6codec_speakerStats()) */
+static volatile uint32_t spk_underruns; /* Found empty while playing */
+static volatile uint32_t spk_min_queued = UINT32_MAX; /* Samples */
+static volatile uint32_t spk_max_gap; /* Longest between writes, ms */
+static int64_t spk_last_write;
+static bool spk_written;              /* Since the playback started */
 static struct k_thread worker;
 /*
  * In PSRAM, and large: the worker also runs the replay recording, fast copy,
@@ -443,6 +454,7 @@ static void apply_routes(void)
             AudioTrack_start(&playback_track);
             playback_deadline = k_uptime_get();
             playback_fraction = 0;
+            spk_written = false;
         } else {
             AudioTrack_stop(&playback_track);
             AudioTrack_flush(&playback_track);
@@ -654,11 +666,35 @@ static void play_frame(void)
                 || (ep->ctx != NULL && ep->ctx->running
                     && !outputs[i].draining);
     }
-    if (!pending || !playback_running || k_uptime_get() < playback_deadline)
+    if (!pending || !playback_running)
         return;
-    AudioTrack_Buffer buffer = {
-        .frameCount = playback_track.mICStream->share->sampleCountPerFrame
-    };
+    /*
+     * Paced by what the DSP holds, not by our clock: a frame whenever less
+     * than a frame and PLAY_MARGIN_MS are queued. Paced by k_uptime with the
+     * FIFO kept near empty, every late turn of this loop was a gap at the
+     * speaker, after the PC link's tap (2026-12-03: DMR and NXDN speech
+     * chopped at the speaker, clean at the tap). The queue stays short, so
+     * the callers' halves are not consumed ahead of their refill.
+     */
+    ICStream *pic = playback_track.mICStream;
+    ICStream_Producer_fetchRemote(pic);
+    const ICStreamFifo *pfifo = &pic->share->fifo;
+    size_t queued = (pfifo->size - fifo_avail(pfifo)) / (2 * sizeof(int16_t));
+    size_t frame = (size_t)pic->share->sampleCountPerFrame;
+    if (spk_written) {
+        if (queued == 0)
+            spk_underruns++;
+        if (queued < spk_min_queued)
+            spk_min_queued = (uint32_t)queued;
+    }
+    if (queued >= frame + PLAY_MARGIN_MS * (DSP_SAMPLE_RATE / 1000))
+        return;
+    int64_t now = k_uptime_get();
+    if (spk_written && (uint32_t)(now - spk_last_write) > spk_max_gap)
+        spk_max_gap = (uint32_t)(now - spk_last_write);
+    spk_last_write = now;
+    spk_written = true;
+    AudioTrack_Buffer buffer = { .frameCount = frame };
     if (AudioTrack_obtainBuffer(&playback_track, &buffer, 0) != 0)
         return;
     for (unsigned int i = 0; i < 2; i++) {
@@ -671,19 +707,21 @@ static void play_frame(void)
     for (size_t n = 0; n < buffer.frameCount; n++) {
         buffer.i16[2 * n] = output_sample(SINK_SPK);
         buffer.i16[2 * n + 1] = output_sample(SINK_RTX);
+#ifdef C62_PCLINK
+        /* The speaker's sound to the PC link, averaged down to 8 kHz */
+        static int32_t link_sum;
+        static unsigned int link_phase;
+        link_sum += buffer.i16[2 * n];
+        if (++link_phase == DSP_SAMPLE_RATE / PCLINK_RATE) {
+            pclink_pushSample(
+                (int16_t)(link_sum / (DSP_SAMPLE_RATE / PCLINK_RATE)));
+            link_sum = 0;
+            link_phase = 0;
+        }
+#endif
     }
     /* Always publish a complete frame, padding the final tail with silence. */
     AudioTrack_releaseBuffer(&playback_track, &buffer);
-    /* The DSP FIFO can accept several frames at once. Pace writes so it cannot
-     * consume application halves faster than callers can refill them. Carry
-     * fractional milliseconds forward and avoid catch-up bursts after stalls. */
-    uint64_t duration = buffer.frameCount * (uint64_t)MSEC_PER_SEC
-                      + playback_fraction;
-    int64_t period = duration / DSP_SAMPLE_RATE;
-    playback_fraction = duration % DSP_SAMPLE_RATE;
-    playback_deadline += period;
-    if (playback_deadline + period <= k_uptime_get())
-        playback_deadline = k_uptime_get() + MAX(1, period);
 }
 
 /**
@@ -1039,3 +1077,14 @@ const struct audioDriver csk6_codec_audio_driver = {
     .stop = stream_stop,
     .terminate = stream_terminate,
 };
+
+void csk6codec_speakerStats(uint32_t *underruns, uint32_t *minQueuedMs,
+                            uint32_t *maxGapMs)
+{
+    *underruns = spk_underruns;
+    uint32_t q = spk_min_queued;
+    *minQueuedMs = (q == UINT32_MAX) ? 0 : q * 1000 / DSP_SAMPLE_RATE;
+    *maxGapMs = spk_max_gap;
+    spk_min_queued = UINT32_MAX;
+    spk_max_gap = 0;
+}

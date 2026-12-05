@@ -71,6 +71,16 @@ uint32_t csk6codec_loops(void);
  */
 int csk6codec_initResult(void);
 
+/**
+ * The speaker's DSP FIFO since the last call, for the log.
+ *
+ * @param underruns: times found empty while playing, in all.
+ * @param minQueuedMs: its lowest fill, ms.
+ * @param maxGapMs: the longest time between two writes to it, ms.
+ */
+void csk6codec_speakerStats(uint32_t *underruns, uint32_t *minQueuedMs,
+                            uint32_t *maxGapMs);
+
 #ifdef __cplusplus
 }
 #endif
