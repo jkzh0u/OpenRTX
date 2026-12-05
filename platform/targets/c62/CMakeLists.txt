@@ -66,8 +66,12 @@ set(C62_BASEBAND_DUMP_FORMAT 1 CACHE STRING
     "Baseband dump sample format: 1 = s16, 2 = 12-bit packed")
 option(C62_BASEBAND_DUMP_BURST
        "Fill 1 MiB of PSRAM, send it, repeat (gapless at any baud rate)" ON)
+# C62_BASEBAND_DUMP_TRIGGER: in burst mode, record round and round and send
+#   a burst only when the NXDN receiver locks: a few seconds from before the
+#   lock and after it. For catching short transmissions.
+option(C62_BASEBAND_DUMP_TRIGGER "Baseband dump on an NXDN lock" OFF)
 option(C62_REG43_SWEEP "Cycle REG_43 test values in M17 RX" OFF)
-# C62_TETRA: TETRA TMO downlink receive mode ("T" under key 5), decoded with
+# C62_TETRA: TETRA TMO downlink and DMO receive mode ("T" under key 5), decoded with
 #   libtetra, which west fetches to modules/lib/libtetra.
 option(C62_TETRA "TETRA receive mode" ON)
 # C62_TETRA_IF_DC_FILTER: keep the BK4819 RX IF DC filter on in T mode (the
@@ -110,6 +114,19 @@ option(C62_DMR_VOICE "DMR speech, with mbelib-neo (see lib/mbelib-neo)" OFF)
 #   power (OpMode_DMR.cpp), on any frequency: staying within your licence
 #   is up to you. Needs C62_DMR. Off by default.
 option(C62_DMR_TX "DMR transmit test" OFF)
+# C62_NXDN: NXDN48 receive mode ("N" after D under key 5), conventional:
+#   who calls whom and the RAN (openrtx/include/protocols/NXDN/NxdnLink.h),
+#   and the speech with C62_DMR_VOICE (the same AMBE+2 decoder). On a
+#   NEXEDGE Type-C control channel it follows the voice calls to their
+#   traffic channels (NxdnTrunk.h). Receive only. Needs C62_DMR.
+option(C62_NXDN "NXDN receive mode" ON)
+# C62_NXDN_TX: NXDN48 transmit test. PTT in N mode, on a channel that
+#   transmits (or VFO), sends a conventional group call: header, voice
+#   frames, TX_REL, to the talkgroup, from the unit ID and on the RAN of
+#   Settings > NXDN; the speech as DMR's (C62_DMR_VOICE), else silence. Not
+#   on a trunked control channel. Needs C62_NXDN and C62_DMR_TX. Off by
+#   default; staying within your licence is up to you.
+option(C62_NXDN_TX "NXDN transmit test" OFF)
 set(C62_DMR_TX_SRC 37271 CACHE STRING "DMR transmit test: this radio's ID")
 set(C62_DMR_TX_TG 37270 CACHE STRING "DMR transmit test: talkgroup called")
 set(C62_REG43_SWEEP_MS 1400 CACHE STRING "REG_43 sweep dwell time, ms")
@@ -147,6 +164,9 @@ if(C62_BASEBAND_DUMP)
     target_compile_definitions(app PRIVATE C62_BASEBAND_DUMP_BURST=1)
   else()
     target_compile_definitions(app PRIVATE C62_BASEBAND_DUMP_BURST=0)
+  endif()
+  if(C62_BASEBAND_DUMP_TRIGGER)
+    target_compile_definitions(app PRIVATE C62_BASEBAND_DUMP_TRIGGER)
   endif()
 endif()
 if(C62_TETRA)
@@ -389,7 +409,8 @@ if(C62_CHANNELS)
 endif()
 
 message(STATUS "C62: wide RX ${C62_WIDE_RX}, DMR ${C62_DMR} "
-               "(voice ${C62_DMR_VOICE}, tx ${C62_DMR_TX}), TETRA ${C62_TETRA} "
+               "(voice ${C62_DMR_VOICE}, tx ${C62_DMR_TX}), NXDN ${C62_NXDN} "
+               "(tx ${C62_NXDN_TX}), TETRA ${C62_TETRA} "
                "(speech ${C62_TETRA_SPEECH}, follow ${C62_TETRA_FOLLOW}, "
                "roam ${C62_TETRA_ROAM}), REG_43 sweep ${C62_REG43_SWEEP}, "
                "baseband dump ${C62_BASEBAND_DUMP} "

@@ -15,6 +15,9 @@
 #endif
 #ifdef CONFIG_DMR_RX
 #include "rtx/OpMode_DMR.hpp"
+#ifdef CONFIG_NXDN_RX
+#include "rtx/OpMode_NXDN.hpp"
+#endif
 #endif
 
 static pthread_mutex_t   *cfgMutex;     // Mutex for incoming config messages
@@ -34,6 +37,9 @@ static OpMode_TETRA tetraMode;          // TETRA mode handler
 #endif
 #ifdef CONFIG_DMR_RX
 static OpMode_DMR dmrMode;              // DMR receive mode handler
+#endif
+#ifdef CONFIG_NXDN_RX
+static OpMode_NXDN nxdnMode;            // NXDN receive mode handler
 #endif
 
 
@@ -163,6 +169,9 @@ void rtx_task()
                 #ifdef CONFIG_DMR_RX
                 case OPMODE_DMR:   currMode = &dmrMode;   break;
                 #endif
+                #ifdef CONFIG_NXDN_RX
+                case OPMODE_NXDN:  currMode = &nxdnMode;  break;
+                #endif
                 default:   currMode = &noMode;
             }
 
@@ -231,5 +240,9 @@ rssi_t rtx_getRssi()
 
 bool rtx_rxSquelchOpen()
 {
+    // No mode before rtx_init(): other threads may ask during startup
+    if(currMode == nullptr)
+        return false;
+
     return currMode->rxSquelchOpen();
 }
