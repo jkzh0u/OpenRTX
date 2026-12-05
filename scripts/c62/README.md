@@ -26,6 +26,12 @@ This firmware:
   colour code, names from your channel list. DMR voice and DMR transmit
   are only in builds you make yourself: the AMBE+2 codec is patented, so
   the releases leave it out (section 11);
+- receives **NXDN48** ("N" mode): conventional calls with the RAN and
+  names, and calls followed on NEXEDGE trunked systems. Its voice uses
+  the same patented codec, so it is in your own builds only (section 12);
+- talks to a **browser console** over the programming cable: live audio,
+  calls, the radio's screen and keys, its settings, and talking from the
+  computer's microphone in FM (section 13);
 - reads a **channel list** you flash next to the firmware, with FM channels
   complete with tones and repeater shift, TETRA **talkgroup names** and
   **filters** chosen on the radio (section 6): one
@@ -43,8 +49,8 @@ This firmware:
 - builds with Docker (section 1), and its screens can be previewed on a
   computer (section 7).
 
-T mode is receive only. D mode is too, unless you build it with DMR
-transmit (section 11).
+T mode is receive only. D and N modes are too, unless you build them with
+transmit (sections 11 and 12).
 
 ## Quick start
 
@@ -126,7 +132,7 @@ own does the same, without the side key.
 
 | Side key + | Does |
 |---|---|
-| **5** | Change mode: FM, M17, T (TETRA), D (DMR) |
+| **5** | Change mode: FM, M17, T (TETRA), D (DMR), N (NXDN) |
 | **1** / **2** / **3** | FM: CTCSS off, encode, decode or both / tone down / tone up |
 | **4** | FM: bandwidth 12.5 or 25 kHz |
 | **6** | Transmit power |
@@ -216,7 +222,7 @@ CSK6 modules, next to the Super62 checkout, so make a folder to hold both:
 
 ```bash
 mkdir c62-ws && cd c62-ws
-git clone -b c62/channels https://github.com/jkzh0u/Super62.git
+git clone -b c62/stable https://github.com/jkzh0u/Super62.git
 
 # Build the image once (5-10 minutes, ~2 GB), and again after an update
 # that changes scripts/c62
@@ -258,11 +264,14 @@ docker run --rm -it --user "$(id -u):$(id -g)" \
 | `C62_TETRA_ROAM` | `ON` | Move to the best TETRA cell as the radio moves, search when the signal is lost (section 5) |
 | `C62_TETRA_LOG` | `ON` | TETRA receive log over the UART, and the last lines kept in PSRAM (section 5, Receive log) |
 | `C62_TETRA_LOG_HISTORY` | `262144` | Bytes of log kept in PSRAM |
+| `C62_PCLINK` | `ON` | Send what the speaker plays (8 kHz ADPCM) and what is being received (mode, talkgroup, names) to a computer over the programming cable, between the log lines, for the browser page jkzhou.ca/projects/c62/listen (`platform/targets/c62/pclink_c62.h`). Needs `C62_TETRA_LOG`; `scripts/c62_log.py` leaves its packets out |
 | `C62_DMR` | `ON` | DMR receive mode "D" (section 11) |
 | `C62_DMR_VOICE` | `OFF` | Play DMR speech, with mbelib-neo. Left out of the releases: AMBE+2 is patented (section 11) |
 | `C62_DMR_TX` | `OFF` | DMR transmit: PTT in D mode calls a talkgroup, simplex. Add `C62_DMR_VOICE=ON`, or it sends silence (section 11) |
 | `C62_DMR_TX_SRC` | `37271` | With `C62_DMR_TX`: the radio ID sent until one is set in the menu |
 | `C62_DMR_TX_TG` | `37270` | With `C62_DMR_TX`: the talkgroup called until one is set in the menu |
+| `C62_NXDN` | `ON` | NXDN receive mode "N" (section 12). Needs `C62_DMR` |
+| `C62_NXDN_TX` | `OFF` | NXDN transmit: PTT in N mode calls a talkgroup. Needs `C62_DMR_TX`; add `C62_DMR_VOICE=ON`, or it sends silence (section 12) |
 | `C62_CHANNELS` | empty | Also build the channel list image `channels.bin` from this list (section 6). The firmware itself holds no channels |
 | `C62_REMOTE` | `OFF` | Remote control over the programming cable, for automated tests (section 8). PTT does not work in these builds |
 | `C62_REG43_SWEEP` | `OFF` | Cycle `REG_43` through 7 test values in M17 RX |
@@ -398,6 +407,14 @@ station, pi/4-DQPSK) and decodes it on the radio with
 [libtetra](https://github.com/sp5wwp/libtetra). It is receive only: PTT does
 nothing. Tune to the base station's downlink frequency as usual, or to any
 cell of the network: cell tracking finds the best one.
+
+TETRA direct mode (DMO) is received too, and recognised by itself: both
+receivers run until one of them decodes, and the radio changes over about
+two seconds after the signal does. Direct calls and calls through a type 1
+repeater or a gateway are shown with the repeater's or gateway's address.
+DMO comes in single bursts, each from a radio with its own timing and
+frequency; `openrtx/src/protocols/TETRA/TetraBurst.c` demodulates them one
+by one. `tests/platform/c62_dmo_host.c` runs it on a capture.
 
 The main screen shows, in VFO and memory mode alike:
 
@@ -795,9 +812,10 @@ CPS_CHANNEL("TETRA Site 1", 390012500, OPMODE_TETRA)
 ```
 
 with the name (ASCII, 12 characters show on screen), the frequency in Hz
-and `OPMODE_FM`, `OPMODE_M17`, `OPMODE_TETRA` or `OPMODE_DMR`. These
-channels are receive only. `FM_CHANNEL` gives an FM channel a transmit
-frequency, width and tones (section 10).
+and `OPMODE_FM`, `OPMODE_M17`, `OPMODE_TETRA`, `OPMODE_DMR` or
+`OPMODE_NXDN`. These channels are receive only. `FM_CHANNEL` gives an FM
+channel a transmit frequency, width and tones (section 10);
+`DMR_CHANNEL` and `NXDN_CHANNEL` are in sections 11 and 12.
 
 Turn the list into an image and check it, with Python 3 and nothing else:
 
@@ -952,6 +970,7 @@ python3 Super62/scripts/c62_remote.py -p /dev/ttyUSB0 --watch 1000
 |---|---|
 | `ping` | Replies `pong` |
 | `s` | Status: mode, frequency, RSSI and, in T mode, the TETRA figures below |
+| `dm` | TETRA direct mode status |
 | `a <ms>` | Send the status every `<ms>` (0: off) |
 | `f <hz>` / `m fm\|m17\|t` | Set the frequency / mode |
 | `k <key> [l]` | Press a key (`l`: long press): `0`-`9 star hash enter esc up down left right moni f1` |
@@ -1125,12 +1144,20 @@ The main screen shows, from the top:
 | Tone mode | None, Encode (send the tone), Decode (open only on the tone), Both |
 | TX tone | The tone sent: Off, a CTCSS tone, 67.0 to 254.1 Hz, or a DCS code, D023N to D754N, then the inverted D023I to D754I. **Green** opens the list of them (below) |
 | RX tone | The tone the squelch waits for, from the same list. A DCS code opens it whether it arrives normal or inverted |
+| # in TX | What **#** sends while transmitting: DTMF # (at first) or 1750 Hz, for repeaters opened by a 1750 Hz tone burst. Saved |
+
+**Menu** > **Settings** > **Radio** holds what applies to every mode that
+transmits, and scan; **Settings** > **Repeater** the offset and its
+direction:
+
+| Setting | Values |
+|---|---|
 | Talk permit | A tone in the radio's own speaker when you press PTT, telling you to talk, as on Motorola radios: Off (at first), Beep, Double, Motorola (Motorola's trunking talk permit: four 910 Hz bursts, getting longer), Triple (three short 1000 Hz beeps), Melody (four quick notes, G C G E) or Chime. Not transmitted; the transmitter keys up just after it, 0.1 to 0.2 s later. Saved |
-| Scan resume | What scan does after stopping on a signal: Carrier (at first: goes on 2 s after the signal ends), Time (goes on after 5 s, signal or not) or Stop (the scan ends there). Saved |
+| Roger beep | Tones sent when you let go of PTT, so others know you have finished: Off (at first), Classic (two rising tones), Single, Double, Chirp (three quick rising tones), Bloop (falling), Morse K (dah dit dah, "over"), Sweep (a rising whistle) or Moto MDC (the "brrrp" of a Motorola data burst). Saved |
 | VOX | Transmit while you talk, without PTT: Off (at first), or 1 (needs a loud voice) to 10 (most sensitive). Saved. See VOX below |
 | VOX delay | How long VOX keeps transmitting after you stop talking: 0.5, 1 (at first), 1.5, 2 or 3 s. Saved |
-| # in TX | What **#** sends while transmitting: DTMF # (at first) or 1750 Hz, for repeaters opened by a 1750 Hz tone burst. Saved |
-| Roger beep | Tones sent when you let go of PTT, so others know you have finished: Off (at first), Classic (two rising tones), Single, Double, Chirp (three quick rising tones), Bloop (falling), Morse K (dah dit dah, "over"), Sweep (a rising whistle) or Moto MDC (the "brrrp" of a Motorola data burst). Saved |
+| Scan resume | What scan does after stopping on a signal: Carrier (at first: goes on 2 s after the signal ends), Time (goes on after 5 s, signal or not) or Stop (the scan ends there). Saved |
+| Scan | This mode (at first) or All modes: a memory scan goes through the FM, M17, DMR and NXDN channels |
 
 **Green** on TX tone or RX tone first asks which kind: Off, CTCSS, DCS
 (normal) or DCS inv (inverted). The kind in use shows its tone on the
@@ -1221,18 +1248,22 @@ It tries about 10 channels a second, and stops where the squelch opens:
 set the squelch above Off first, or it stops on the first channel. On a
 channel with a receive tone it waits up to 0.6 s for the tone and goes on
 if it does not come, so other users of the frequency do not stop it. Then
-it goes on as **Settings** > **FM** > Scan resume says.
+it goes on as **Settings** > **Radio** > Scan resume says. With Scan set
+to All modes, a memory scan in FM, M17, D or N mode goes through the
+channels of all four; on a digital channel it waits for a call to be
+decoded.
 
 The line under the name or frequency shows `Scan up` or `Scan down` (with
 the channel number in memory mode), `Receiving` on a signal, and `Paused`
 while it waits to go on. **Up** / **Down** turn it that way and move on
-at once, PTT talks on the channel it stopped on and ends the scan, any
-other key ends it where it is. In VFO mode a full band at 12.5 kHz steps
+at once, PTT talks on the channel it stopped on and ends the scan,
+**green** while it waits on a signal ends it there, and any other key ends
+it back on the channel where it started. In VFO mode a full band at 12.5 kHz steps
 takes about 5 minutes; a wider step is quicker.
 
 ### VOX
 
-With **Settings** > **FM** > VOX on, the radio transmits when you talk
+With **Settings** > **Radio** > VOX on, the radio transmits when you talk
 into it and stops after the VOX delay without speech. `VOX` shows in amber
 at the top left of the FM screen, which turns red while it transmits.
 
@@ -1416,14 +1447,16 @@ Set it up in **Menu** > **Settings** > **DMR**:
 | Talkgroup | The talkgroup called, typed with the number keys. Until set, `C62_DMR_TX_TG` (37270) |
 | Radio ID | Your DMR ID, typed with the number keys. Until set, `C62_DMR_TX_SRC` (37271): set your own |
 | Power | 1, 2.5 or 5 W |
-| Talk permit, Roger beep | Tones when you press and let go of PTT, as in FM (section 10) |
-| VOX, VOX delay | Transmit while you talk, as in FM |
+Talk permit, roger beep and VOX are the ones of **Settings** > **Radio**
+(section 10).
 
 PTT transmits in D mode on the VFO or on a `DMR_CHANNEL` of the channel
-list; `CPS_CHANNEL` channels are receive only:
+list; `CPS_CHANNEL` channels, and a `DMR_CHANNEL` ending in `RX_ONLY`,
+are receive only:
 
 ```c
 DMR_CHANNEL("Simplex", 446100000, "")
+DMR_CHANNEL("Mall security", 461287500, "", RX_ONLY)
 ```
 
 A key as the third field (1 to 10 hex digits) makes the channel's calls
@@ -1444,3 +1477,65 @@ dmr signal -84 dBm, locked, symbol error 9%, bursts 1532 ok 4 bad
 ```
 
 `-DC62_DMR=OFF` builds the firmware without D mode.
+
+## 12. NXDN mode
+
+N mode is NXDN48 (6.25 kHz, 4800 bps), used by Kenwood NEXEDGE and Icom
+IDAS business and rail networks.
+
+| | Release firmware | Your own build |
+|---|---|---|
+| Who calls whom, RAN, names; trunked calls followed | Yes | Yes |
+| Voice | Silent | With `-DC62_DMR_VOICE=ON` |
+| Transmit | No | With `-DC62_NXDN_TX=ON -DC62_DMR_TX=ON` (add `-DC62_DMR_VOICE=ON`, or it sends silence) |
+
+Select N with a long **5**, or put the frequency in the channel list.
+`NXDN_ID` names talkgroups and units:
+
+```c
+NXDN_CHANNEL("GO Lakeshore", 160830000)
+NXDN_ID(100, "Dispatch")
+```
+
+During a call the talkgroup or unit called is large, the talking unit
+below it, then the RAN; `Encrypted` calls are named but not played. On a
+NEXEDGE Type-C control channel (`NXDN CC` on line 1) the radio follows
+each voice call to its traffic channel and comes back when it ends. The
+traffic channels' numbers are learnt, not computed: put the system's
+traffic frequencies in the list too (as `NXDN_CHANNEL`), near the control
+channel. **Red** leaves a call and skips that talkgroup until it stops.
+
+**Menu** > **Settings** > **NXDN**:
+
+| Setting | Values |
+|---|---|
+| RAN | Any (at first), or 0 to 63: calls on other RANs are hidden |
+| Follow calls | On (at first), or Off to stay on the control channel |
+| Encrypted | Show (at first) or Hide |
+| Save calls | Keep the calls heard (section 10) |
+
+In your own build with transmit, PTT sends a group call to the talkgroup
+set there (TX RAN, Talkgroup, Unit ID, Power), on the VFO or on an
+`NXDN_CHANNEL` ending in `TX`; not on a control channel. Talk permit,
+roger beep and VOX come from **Settings** > **Radio**.
+
+```c
+NXDN_CHANNEL("Home", 462700000, TX)
+```
+
+The receive log has lines starting with `nxdn`. `-DC62_NXDN=OFF` builds the
+firmware without N mode.
+
+## 13. Browser console
+
+With the programming cable plugged in and the radio on (not in burn mode),
+**[jkzhou.ca/projects/c62/listen](https://jkzhou.ca/projects/c62/listen)**
+in Chrome or Edge connects to it over Web Serial: the speaker's audio
+live, the calls and talkgroups heard, the radio's screen drawn sharp and
+its keys, its settings, and the computer's microphone to talk in FM.
+Nothing leaves the computer.
+
+It comes over the cable between the receive log's lines
+(`platform/targets/c62/pclink_c62.h`); `scripts/c62_log.py` leaves it out
+of the log. `-DC62_PCLINK=OFF` builds the firmware without it.
+

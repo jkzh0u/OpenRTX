@@ -11,7 +11,7 @@ platform/drivers/CPS/cps_io_builtin.c and
 openrtx/include/protocols/TETRA/TetraIds.h:
 
     CPS_CHANNEL("Name", frequency_hz, OPMODE_FM | OPMODE_M17 | OPMODE_TETRA
-                                      | OPMODE_DMR)
+                                      | OPMODE_DMR | OPMODE_NXDN)
     FM_CHANNEL("Name", rx_hz, tx_hz, width_hz, rx_tone, tx_tone)
     TETRA_FILTER(ID, "Name")
     TETRA_ID(ssi, "Name", TF(ID) | TF(OTHER))      # or 0, TF_EVERY; also
@@ -20,8 +20,11 @@ openrtx/include/protocols/TETRA/TetraIds.h:
     TETRA_LA(la, "Name")
     TETRA_ID_RANGE(first, last, "Run %u", base, TF(ID))
     DMR_ID(id, "Name")                             # a DMR contact
-    DMR_CHANNEL("Name", frequency_hz, "key")       # "" for no key
-    NXDN_CHANNEL("Name", frequency_hz)             # skipped, see below
+    DMR_CHANNEL("Name", frequency_hz, "key")       # "" for no key; then
+                                                   # RX_ONLY to not transmit
+    NXDN_CHANNEL("Name", frequency_hz)             # NXDN48, receive only;
+                                                   # then TX to transmit
+    NXDN_ID(id, "Name")                            # an NXDN group or unit
 
 with C comments. CPS_CHANNEL channels are receive only, 25 kHz, without
 tones. FM_CHANNEL is an FM channel with all its settings: tx_hz the
@@ -34,9 +37,11 @@ given another. DMR_ID names a DMR radio ID or talkgroup: the DMR screens
 show the name in place of the number. DMR_CHANNEL is a simplex DMR channel
 that transmits; with a key (1 to 10 hex digits, fewer taken as the low
 digits: "12345678" is 0012345678), its calls are encrypted and decrypted
-with Motorola's Enhanced Privacy (RC4, key ID 1). NXDN_CHANNEL entries
-are skipped with a warning: this firmware has no NXDN mode, and one list
-can serve a build that has. The image
+with Motorola's Enhanced Privacy (RC4, key ID 1); RX_ONLY after the key
+makes it receive only. NXDN_CHANNEL is an NXDN48 channel, 12.5 kHz filter,
+for N mode, receive only unless TX follows the frequency. NXDN_ID names
+an NXDN talkgroup or unit (1 to 65535), as DMR_ID does for DMR: kept with
+the DMR names, apart from them (bit 24 set). The image
 (openrtx/include/core/chlist.h) is flashed apart
 from the firmware, so one firmware serves everyone:
 
@@ -56,7 +61,7 @@ READ_VERSIONS = (1, 2)  # 1: no priorities
 HEADER_SIZE = 32
 MAX_FILTERS = 30
 OPMODES = {"OPMODE_FM": 1, "OPMODE_DMR": 2, "OPMODE_M17": 3,
-           "OPMODE_TETRA": 4}
+           "OPMODE_TETRA": 4, "OPMODE_NXDN": 5}
 MODE_NAMES = {v: k[7:] for k, v in OPMODES.items()}
 BW_12_5 = 0
 BW_25 = 1
@@ -89,7 +94,9 @@ SSI_MASK = 0xFFFFFF  # SSIs are 24-bit: priority in bits 24-31
 TF_EVERY = 0x7FFFFFFE
 MACROS = ("CPS_CHANNEL", "FM_CHANNEL", "TETRA_FILTER", "TETRA_ID",
           "TETRA_LA", "TETRA_ID_RANGE", "DMR_ID", "DMR_CHANNEL",
-          "NXDN_CHANNEL")
+          "NXDN_CHANNEL", "NXDN_ID")
+# NXDN names sit with the DMR ones, marked in the ID's top byte
+NXDN_NAME_FLAG = 1 << 24
 # DMR contacts: an extension after the image (core/chlist.h)
 DMR_MAGIC = b"DMRC"
 DMR_VERSION = 2
@@ -297,18 +304,18 @@ def parse(text):
     if len(filters) > MAX_FILTERS:
         raise ListError(f"{len(filters)} filters: at most {MAX_FILTERS}")
 
-    nxdn = 0
     for line, name, args in items:
-        if name == "NXDN_CHANNEL":
-            # No NXDN mode in this firmware: leave the channel out
-            if len(args) != 2:
-                raise ListError(f"line {line}: NXDN_CHANNEL takes 2 "
-                                "arguments")
-            nxdn += 1
-            continue
         want = {"CPS_CHANNEL": 3, "FM_CHANNEL": 6, "TETRA_FILTER": 2,
                 "TETRA_ID": 3, "TETRA_LA": 2, "TETRA_ID_RANGE": 5,
-                "DMR_ID": 2, "DMR_CHANNEL": 3}[name]
+                "DMR_ID": 2, "DMR_CHANNEL": 3, "NXDN_CHANNEL": 2,
+                "NXDN_ID": 2}[name]
+        # DMR and NXDN channels: TX or RX_ONLY may follow
+        tx_word = None
+        if name in ("DMR_CHANNEL", "NXDN_CHANNEL") and len(args) == want + 1:
+            tx_word = args[-1].strip()
+            if tx_word not in ("TX", "RX_ONLY"):
+                raise ListError(f"line {line}: {tx_word!r}: TX or RX_ONLY")
+            args = args[:-1]
         if len(args) != want:
             raise ListError(f"line {line}: {name} takes {want} arguments")
         if name == "CPS_CHANNEL":
@@ -368,7 +375,15 @@ def parse(text):
                                     "digits")
                 keys.append((len(channels), int(key, 16).to_bytes(5, "big")))
             channels.append((freq, freq, string(args[0], line),
-                             OPMODES["OPMODE_DMR"], BW_12_5, 0, 0, 0, 0))
+                             OPMODES["OPMODE_DMR"], BW_12_5,
+                             RX_ONLY if tx_word == "RX_ONLY" else 0, 0, 0, 0))
+        elif name == "NXDN_CHANNEL":
+            freq = number(args[1], line)
+            if not 1 <= freq < 1 << 32:
+                raise ListError(f"line {line}: bad frequency {args[1]}")
+            channels.append((freq, freq, string(args[0], line),
+                             OPMODES["OPMODE_NXDN"], BW_12_5,
+                             0 if tx_word == "TX" else RX_ONLY, 0, 0, 0))
         elif name == "DMR_ID":
             ident = number(args[0], line)
             if not 1 <= ident < 1 << 24:
@@ -377,10 +392,14 @@ def parse(text):
             if ident in dmr:
                 raise ListError(f"line {line}: DMR ID {ident} twice")
             dmr[ident] = string(args[1], line)
+        elif name == "NXDN_ID":
+            ident = number(args[0], line)
+            if not 1 <= ident < 1 << 16:
+                raise ListError(f"line {line}: NXDN ID {args[0]}: 1 to 65535")
+            if ident | NXDN_NAME_FLAG in dmr:
+                raise ListError(f"line {line}: NXDN ID {ident} twice")
+            dmr[ident | NXDN_NAME_FLAG] = string(args[1], line)
 
-    if nxdn:
-        print(f"chlist: {nxdn} NXDN_CHANNEL entries skipped: no NXDN mode "
-              "in this firmware", file=sys.stderr)
     return channels, filter_names, ids, las, ranges, (dmr, keys)
 
 
@@ -486,6 +505,8 @@ def show(data):
                 extra += " RX only"
             elif tx != rx:
                 extra += f" TX {tx / 1e6:.5f}"
+        elif mode in (OPMODES["OPMODE_DMR"], OPMODES["OPMODE_NXDN"]):
+            extra = " RX only" if flags & RX_ONLY else " TX"
         print(f"  {i + 1:3}. {s(name):16} {rx / 1e6:11.5f} "
               f"{MODE_NAMES.get(mode, mode)}{extra}")
     for i in range(nf):
