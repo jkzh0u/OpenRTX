@@ -85,12 +85,20 @@
 #include "protocols/TETRA/TetraConfig.h"
 #include "protocols/TETRA/TetraIds.h"
 #include "protocols/TETRA/TetraStatus.h"
+#include "protocols/TETRA/TetraSpeech.h"
 #endif
 #ifdef CONFIG_DMR_RX
 #include "protocols/DMR/DmrStatus.h"
+#include "protocols/DMR/DmrSpeech.h"
+#endif
+#ifdef CONFIG_NXDN_RX
+#include "protocols/NXDN/NxdnStatus.h"
 #endif
 #ifdef CONFIG_DMR_TX
 #include "protocols/DMR/DmrTx.h"
+#endif
+#ifdef CONFIG_NXDN_TX
+#include "protocols/NXDN/NxdnTx.h"
 #endif
 #ifdef CONFIG_CHLIST
 #include "core/chlist.h"
@@ -117,9 +125,7 @@ extern void _ui_drawMenuTop(ui_state_t* ui_state);
 extern void _ui_drawMenuBank(ui_state_t* ui_state);
 extern void _ui_drawMenuChannel(ui_state_t* ui_state);
 #ifdef UI_CALL_HISTORY
-/* In ui_modes.c: the call history */
-extern void _ui_drawCallHistory(ui_state_t *ui_state);
-extern void _ui_drawCallHistoryDetail(ui_state_t *ui_state);
+/* In ui_menu.c: Menu > Saved calls */
 extern void _ui_drawCallsMenu(ui_state_t *ui_state);
 extern int _ui_getCallsMenuEntry(char *buf, uint8_t max_len, uint8_t index);
 #endif
@@ -156,7 +162,9 @@ extern void _ui_reset_menu_anouncement_tracking();
 const char *menu_items[] =
 {
     "Settings",
+#ifndef CONFIG_CHLIST
     "Banks",
+#endif
     "Channels",
     "Contacts",
 #ifdef CONFIG_GPS
@@ -164,9 +172,6 @@ const char *menu_items[] =
 #endif
 #ifdef CONFIG_BCAST_FM
     "FM radio",
-#endif
-#ifdef CONFIG_TETRA_CALLREC
-    "Saved calls",
 #endif
 #ifdef CONFIG_TETRA
     "Messages",
@@ -192,6 +197,7 @@ const char *settings_items[] =
     "GPS",
 #endif
     "Radio",
+    "Repeater",
 #ifdef CONFIG_M17
     "M17",
 #endif
@@ -201,6 +207,9 @@ const char *settings_items[] =
 #endif
 #ifdef CONFIG_DMR_RX
     "DMR",
+#endif
+#ifdef CONFIG_NXDN_RX
+    "NXDN",
 #endif
     "Accessibility",
     "Default Settings"
@@ -217,7 +226,7 @@ const char *display_items[] =
     "Screen off timer",
     "Dim timer",
     "Dim level",
-    "Battery icon"
+    "Battery"
 };
 
 #ifdef CONFIG_GPS
@@ -236,6 +245,18 @@ const char *settings_radio_items[] =
     "Offset",
     "Direction",
     "Step",
+#ifdef CONFIG_ROGER_BEEP
+    "Talk permit",
+    "Roger beep",
+#endif
+#ifdef CONFIG_VOX
+    "VOX",
+    "VOX delay",
+#endif
+#ifdef CONFIG_SCAN
+    "Scan resume",
+    "Scan",
+#endif
 };
 
 const char * settings_m17_items[] =
@@ -243,7 +264,10 @@ const char * settings_m17_items[] =
     "Callsign",
     "Meta Txt",
     "CAN",
-    "CAN RX Check"
+    "CAN RX Check",
+#ifdef CONFIG_TETRA_CALLREC
+    "Save calls",
+#endif
 };
 
 const char* settings_fm_items[] =
@@ -254,22 +278,14 @@ const char* settings_fm_items[] =
     "Tone mode",
     "TX tone",
     "RX tone",
-#ifdef CONFIG_ROGER_BEEP
-    "Talk permit",
-    "Roger beep",
-#endif
-#ifdef CONFIG_SCAN
-    "Scan resume",
-#endif
-#ifdef CONFIG_VOX
-    "VOX",
-    "VOX delay",
-#endif
 #ifdef CONFIG_DTMF
     "# in TX",
 #endif
 #ifdef CONFIG_MEMCH
     "Memory",
+#endif
+#ifdef CONFIG_TETRA_CALLREC
+    "Save calls",
 #endif
 };
 
@@ -283,14 +299,27 @@ const char *settings_dmr_items[] =
     "Talkgroup",
     "Radio ID",
     "Power",
-#ifdef CONFIG_ROGER_BEEP
-    "Talk permit",
-    "Roger beep",
 #endif
-#ifdef CONFIG_VOX
-    "VOX",
-    "VOX delay",
+#ifdef CONFIG_TETRA_CALLREC
+    "Save calls",
 #endif
+};
+#endif
+
+#ifdef CONFIG_NXDN_RX
+const char *settings_nxdn_items[] =
+{
+    "RAN",
+    "Follow calls",
+    "Encrypted",
+#ifdef CONFIG_NXDN_TX
+    "TX RAN",
+    "Talkgroup",
+    "Unit ID",
+    "Power",
+#endif
+#ifdef CONFIG_TETRA_CALLREC
+    "Save calls",
 #endif
 };
 #endif
@@ -336,7 +365,9 @@ const char *info_items[] =
     "Band",
     "VHF",
     "UHF",
-    "Hw Version",
+#ifndef PLATFORM_C62
+    "Hw Version", /* The C62 has no revision to read */
+#endif
 #ifdef PLATFORM_TTWRPLUS
     "Radio",
     "Radio FW",
@@ -397,11 +428,93 @@ static const char *symbols_ITU_T_E161_callsign[] =
 // Calculate number of menu entries
 const uint8_t menu_num = sizeof(menu_items)/sizeof(menu_items[0]);
 const uint8_t settings_num = sizeof(settings_items)/sizeof(settings_items[0]);
+
+/*
+ * The Settings menu as shown: the modes' pages first, the one of the mode in
+ * use at the top, then the rest
+ */
+static const uint8_t settingsModeItems[] = { S_FM,
+#ifdef CONFIG_M17
+                                             S_M17,
+#endif
+#ifdef CONFIG_TETRA
+                                             S_TETRA,
+#endif
+#ifdef CONFIG_DMR_RX
+                                             S_DMR,
+#endif
+#ifdef CONFIG_NXDN_RX
+                                             S_NXDN,
+#endif
+                                           };
+static const uint8_t settingsModeOf[] = { OPMODE_FM,
+#ifdef CONFIG_M17
+                                          OPMODE_M17,
+#endif
+#ifdef CONFIG_TETRA
+                                          OPMODE_TETRA,
+#endif
+#ifdef CONFIG_DMR_RX
+                                          OPMODE_DMR,
+#endif
+#ifdef CONFIG_NXDN_RX
+                                          OPMODE_NXDN,
+#endif
+                                        };
+static const uint8_t settingsOtherItems[] = { S_RADIO, S_REPEATER,
+                                              S_DISPLAY,
+#ifdef CONFIG_RTC
+                                              S_TIMEDATE,
+#endif
+#ifdef CONFIG_GPS
+                                              S_GPS,
+#endif
+                                              S_ACCESSIBILITY,
+                                              S_RESET2DEFAULTS };
+
+uint8_t _ui_settingsItemAt(uint8_t row, uint8_t mode)
+{
+    const uint8_t nModes = sizeof(settingsModeItems);
+    if(row >= nModes)
+    {
+        row -= nModes;
+        return (row < sizeof(settingsOtherItems)) ? settingsOtherItems[row]
+                                                  : S_RESET2DEFAULTS;
+    }
+    uint8_t first = 0;
+    while((first < nModes) && (settingsModeOf[first] != mode))
+        first++;
+    if(first == nModes)
+        return settingsModeItems[row];
+    if(row == 0)
+        return settingsModeItems[first];
+    row--;
+    if(row >= first)
+        row++;
+    return settingsModeItems[row];
+}
 const uint8_t display_num = sizeof(display_items)/sizeof(display_items[0]);
 #ifdef CONFIG_GPS
 const uint8_t settings_gps_num = sizeof(settings_gps_items)/sizeof(settings_gps_items[0]);
 #endif
 const uint8_t settings_radio_num = sizeof(settings_radio_items)/sizeof(settings_radio_items[0]);
+
+/* Settings > Repeater: the first two items of Settings > Radio's list */
+#define REPEATER_ROWS 2
+
+uint8_t _ui_radioItemAt(uint8_t screen, uint8_t row)
+{
+    if(screen == SETTINGS_REPEATER)
+        return (row == 0) ? R_OFFSET : R_DIRECTION;
+    return (uint8_t)(row + REPEATER_ROWS);
+}
+
+uint8_t _ui_radioRows(uint8_t screen)
+{
+    if(screen == SETTINGS_REPEATER)
+        return REPEATER_ROWS;
+    return (uint8_t)(settings_radio_num - REPEATER_ROWS);
+}
 #ifdef CONFIG_M17
 const uint8_t settings_m17_num = sizeof(settings_m17_items)/sizeof(settings_m17_items[0]);
 #endif
@@ -418,6 +531,9 @@ const uint8_t settings_memory_num = sizeof(settings_memory_items) / sizeof(setti
 #endif
 #ifdef CONFIG_DMR_RX
 const uint8_t settings_dmr_num = sizeof(settings_dmr_items) / sizeof(settings_dmr_items[0]);
+#endif
+#ifdef CONFIG_NXDN_RX
+const uint8_t settings_nxdn_num = sizeof(settings_nxdn_items) / sizeof(settings_nxdn_items[0]);
 #endif
 const uint8_t settings_accessibility_num = sizeof(settings_accessibility_items)/sizeof(settings_accessibility_items[0]);
 #ifdef CONFIG_TETRA
@@ -762,6 +878,62 @@ static int32_t editedIndex = -1;
 static channel_t editedChannel;
 #endif
 
+/**
+ * The number memory mode shows for a channel: its place among the channels
+ * of its mode, from 1 (FM channels 20 to 30 of the list are FM 1 to 11).
+ * Without memory by mode (no FM screen), its place in the list.
+ *
+ * @param idx: its index in memory mode (in the bank, if one is active).
+ */
+static uint16_t _ui_numberInMode(int32_t idx, uint8_t mode)
+{
+#ifdef CONFIG_UI_FM_SCREEN
+    channel_t ch;
+    uint16_t n = 0;
+    for (int32_t i = 0; i <= idx; i++) {
+        int32_t k = state.bank_enabled ? cps_readBankData(state.bank, i) : i;
+        if (cps_readChannel(&ch, k) == -1)
+            break;
+        if (ch.mode == mode)
+            n++;
+    }
+    return n;
+#else
+    (void) mode;
+    return (uint16_t)(idx + 1);
+#endif
+}
+
+/**
+ * The index of a mode's channel from its number (_ui_numberInMode()).
+ *
+ * @return -1 if the mode has fewer channels.
+ */
+static int32_t _ui_indexOfNumber(uint16_t number, uint8_t mode)
+{
+#ifdef CONFIG_UI_FM_SCREEN
+    channel_t ch;
+    uint16_t n = 0;
+    uint16_t count = 4096;
+    if (state.bank_enabled) {
+        bankHdr_t bank = { 0 };
+        cps_readBankHeader(&bank, state.bank);
+        count = bank.ch_count;
+    }
+    for (int32_t i = 0; i < count; i++) {
+        int32_t k = state.bank_enabled ? cps_readBankData(state.bank, i) : i;
+        if (cps_readChannel(&ch, k) == -1)
+            break;
+        if ((ch.mode == mode) && (++n == number))
+            return i;
+    }
+    return -1;
+#else
+    (void) mode;
+    return (int32_t)number - 1;
+#endif
+}
+
 static int _ui_fsm_loadChannel(int16_t channel_index, bool *sync_rtx)
 {
     channel_t channel;
@@ -788,6 +960,8 @@ static int _ui_fsm_loadChannel(int16_t channel_index, bool *sync_rtx)
 #endif
         // Set new channel index
         state.channel_index = selected_channel;
+        state.channel_number = _ui_numberInMode(selected_channel,
+                                                channel.mode);
         // Copy channel read to state
         state.channel = channel;
         *sync_rtx = true;
@@ -907,8 +1081,18 @@ static void _ui_tetraApplySettings(void)
                     !state.settings.tetraAlarmOff);
 #ifdef CONFIG_TETRA_CALLREC
     tetraCallRec_enable(state.settings.tetraSaveCalls);
+    callRec_saveModes(state.settings.saveModes);
 #endif
 }
+
+#ifdef CONFIG_TETRA_CALLREC
+/** Save calls of a mode on or off (each mode's settings page) */
+static void _ui_toggleSaveMode(uint8_t mode)
+{
+    state.settings.saveModes ^= (uint8_t)(1u << mode);
+    callRec_saveModes(state.settings.saveModes);
+}
+#endif
 
 /**
  * Remember the talkgroup filter for the next power on. A held talkgroup
@@ -977,17 +1161,27 @@ static keyboard_t tetraPendingKey;
 
 /**
  * Short press of # or *: next / previous talkgroup filter, or release a
- * held talkgroup. Of 0: recent calls. Of red: search for the best signal.
+ * held talkgroup. Of 0: recent calls. Of red: stop the call being heard,
+ * or with none, search for the best signal.
  */
 static void _ui_tetraShortKey(keyboard_t key)
 {
     if(key == KEY_ESC)
-        tetraStatus_requestSearch();
+    {
+        struct tetraStatus ts;
+        tetra_getStatus(&ts);
+        /* A call shown, or its speech still playing out: stop it */
+        if(ts.call || tetraSpeech_playing())
+            tetraStatus_requestSkip();
+        else
+            tetraStatus_requestSearch();
+    }
     else if(key == KEY_0)
     {
         ui_state.last_main_state = state.ui_screen;
         ui_state.menu_selected = 0;
         ui_state.calls_from_menu = false;
+        _ui_callListMode(OPMODE_TETRA);
         state.ui_screen = TETRA_RECENT;
     }
     else if(tetraIds_held() != 0)
@@ -1005,8 +1199,8 @@ static void _ui_tetraShortKey(keyboard_t key)
  * - long #: hold the current or last heard talkgroup, or release it;
  * - long *: switch line 1 between the last call heard and the signal;
  * - 0, on release: recent calls;
- * - long 0, or red on release: search the known carriers for the best
- *   signal;
+ * - red on release: stop the call being heard (until it ends), else search
+ *   the known carriers for the best signal; long 0: that search;
  * - long red: left to the screen, VFO / memory mode.
  *
  * @return true if the key was used.
@@ -1076,6 +1270,7 @@ static bool _ui_tetraKeys(kbd_msg_t msg)
 /* In ui_modes.c and ui_menu.c */
 extern void _ui_drawDmrRecent(ui_state_t *ui_state);
 extern void _ui_drawSettingsDmr(ui_state_t *ui_state);
+extern void _ui_drawSettingsNxdn(ui_state_t *ui_state);
 
 /**
  * Hand the DMR filters (Settings > DMR, # and *) to the receiver.
@@ -1126,30 +1321,11 @@ static void _ui_changeDmrSetting(uint8_t item, int step)
         case DMR_POWER:
             _ui_changeFmSetting(FM_POWER, step);
             return;
-#ifdef CONFIG_ROGER_BEEP
-        case DMR_TALK_PERMIT:
-            state.settings.dmrTalkPermit =
-                (uint8_t)((state.settings.dmrTalkPermit + TALK_PERMIT_STYLES
-                           + step) % TALK_PERMIT_STYLES);
-            return;
-        case DMR_ROGER_BEEP:
-            state.settings.dmrRogerBeep =
-                (uint8_t)((state.settings.dmrRogerBeep + ROGER_BEEP_STYLES
-                           + step) % ROGER_BEEP_STYLES);
-            return;
 #endif
-#ifdef CONFIG_VOX
-        case DMR_VOX:
-            state.settings.dmrVoxLevel =
-                (uint8_t)((state.settings.dmrVoxLevel + VOX_LEVELS + 1 + step)
-                          % (VOX_LEVELS + 1));
+#ifdef CONFIG_TETRA_CALLREC
+        case DMR_SAVE_CALLS:
+            _ui_toggleSaveMode(OPMODE_DMR);
             return;
-        case DMR_VOX_DELAY:
-            state.settings.dmrVoxDelay =
-                (uint8_t)((state.settings.dmrVoxDelay + VOX_DELAYS + step)
-                          % VOX_DELAYS);
-            return;
-#endif
 #endif
         case DMR_TIMESLOT:
             state.settings.dmrSlotFilter =
@@ -1165,55 +1341,183 @@ static void _ui_changeDmrSetting(uint8_t item, int step)
     _ui_dmrApplySettings();
 }
 
+#ifdef CONFIG_NXDN_RX
+static void _ui_nxdnApplySettings(void)
+{
+    nxdnStatus_setFilter(state.settings.nxdnRan, state.settings.nxdnHideEnc,
+                         !state.settings.nxdnNoFollow);
+}
+
+/**
+ * Change an NXDN setting.
+ *
+ * @param item: enum settingsNxdnItems.
+ * @param step: +1 or -1.
+ */
+static void _ui_changeNxdnSetting(uint8_t item, int step)
+{
+    switch (item) {
+        case NXDN_RAN:
+            state.settings.nxdnRan =
+                (uint8_t)((state.settings.nxdnRan + 65 + step) % 65);
+            break;
+        case NXDN_FOLLOW:
+            state.settings.nxdnNoFollow = !state.settings.nxdnNoFollow;
+            break;
+        case NXDN_ENCRYPTED:
+            state.settings.nxdnHideEnc = !state.settings.nxdnHideEnc;
+            break;
+#ifdef CONFIG_NXDN_TX
+        case NXDN_TX_RAN: {
+            uint8_t ran = nxdnTx_ran(state.settings.nxdnTxRan);
+            state.settings.nxdnTxRan = (uint8_t)(((ran + 64 + step) % 64) + 1);
+            return;
+        }
+        case NXDN_TX_TG:
+            state.settings.nxdnTxTg = (uint16_t)
+                (nxdnTx_talkgroup(state.settings.nxdnTxTg) + step);
+            if (state.settings.nxdnTxTg == 0)
+                state.settings.nxdnTxTg = (step > 0) ? 1 : 65535;
+            return;
+        case NXDN_TX_ID:
+            state.settings.nxdnTxId = (uint16_t)
+                (nxdnTx_unitId(state.settings.nxdnTxId) + step);
+            if (state.settings.nxdnTxId == 0)
+                state.settings.nxdnTxId = (step > 0) ? 1 : 65535;
+            return;
+        case NXDN_POWER:
+            _ui_changeFmSetting(FM_POWER, step);
+            return;
+#endif
+#ifdef CONFIG_TETRA_CALLREC
+        case NXDN_SAVE_CALLS:
+            _ui_toggleSaveMode(OPMODE_NXDN);
+            return;
+#endif
+        default:
+            return;
+    }
+    _ui_nxdnApplySettings();
+}
+#endif
+
 #ifdef UI_CALL_HISTORY
 /* In ui_modes.c and ui_menu.c: the call history */
 extern int _ui_historyCount(uint8_t mode);
-extern uint8_t _ui_historyAt(uint8_t mode, uint8_t n);
-extern uint8_t _ui_historyPlace(uint8_t mode, uint8_t index);
 extern const uint8_t callsMenuModes[];
 
-/* The modes with a call history, in the order * and # step through */
-static const uint8_t historyModes[] = { OPMODE_FM, OPMODE_DMR, OPMODE_M17 };
+/* The modes with a call history, in the order * and # step through: the
+ * order of the modes (callsMenuModes in ui_menu.c is the same) */
+static const uint8_t historyModes[] = { OPMODE_FM, OPMODE_M17,
+                                         #ifdef CONFIG_TETRA
+                                         OPMODE_TETRA,
+                                         #endif
+                                         OPMODE_DMR,
+                                         #ifdef CONFIG_NXDN_RX
+                                         OPMODE_NXDN,
+                                         #endif
+                                       };
 #define HISTORY_MODES (sizeof(historyModes) / sizeof(historyModes[0]))
 
-/** The call history of a mode, the last transmission on top */
-static void _ui_historyShow(uint8_t mode, uint8_t back)
+/**
+ * Whether a mode's calls page is shown: its calls are saved (its Save calls
+ * setting), or, for TETRA, the radio is in T mode (the calls heard)
+ */
+bool _ui_historyShown(uint8_t mode)
 {
-    ui_state.history_mode = mode;
-    ui_state.history_back = back;
-    ui_state.menu_selected = 0;
-    state.ui_screen = CALL_HISTORY;
+#ifdef CONFIG_TETRA
+    if (mode == OPMODE_TETRA)
+        return (state.settings.tetraSaveCalls != 0)
+            || (state.channel.mode == OPMODE_TETRA);
+#endif
+    return (state.settings.saveModes & (1u << mode)) != 0;
 }
 
-/** 0 on a main screen: the call history of the mode in use */
-static void _ui_historyOpen(void)
-{
-    ui_state.last_main_state = state.ui_screen;
-    _ui_historyShow(state.channel.mode, state.ui_screen);
-}
-
-/** The next (+1) or previous (-1) mode's call history */
-static void _ui_historyStepMode(int dir)
+/**
+ * The calls page * (-1) or # (+1) goes to from a mode's, skipping the
+ * modes not shown; the mode itself if it is the only one
+ */
+uint8_t _ui_historyNeighbour(uint8_t mode, int dir)
 {
     size_t m = 0;
-    while (m < HISTORY_MODES && historyModes[m] != ui_state.history_mode)
+    while (m < HISTORY_MODES && historyModes[m] != mode)
         m++;
-    m = (m + HISTORY_MODES + dir) % HISTORY_MODES;
-    ui_state.history_mode = historyModes[m];
-    ui_state.menu_selected = 0;
+    if (m == HISTORY_MODES)
+        m = 0;
+    for (size_t i = 1; i <= HISTORY_MODES; i++) {
+        size_t n = (m + HISTORY_MODES * 2 + dir * (int)i) % HISTORY_MODES;
+        if (_ui_historyShown(historyModes[n]))
+            return historyModes[n];
+    }
+    return mode;
 }
+
+/**
+ * The calls of a mode, laid out as TETRA's (the calls list screen): from a
+ * main screen, or from Menu > Saved calls
+ */
+static void _ui_historyShow(uint8_t mode, uint8_t back)
+{
+    _ui_callListMode(mode);
+    ui_state.history_back = back;
+    ui_state.calls_from_menu = (back == CALLS_MENU);
+    ui_state.saved_delete_armed = false;
+    ui_state.menu_selected = 0;
+    state.ui_screen = TETRA_RECENT;
+}
+
+/**
+ * 0 on a main screen: the calls of the mode in use, else of the first mode
+ * whose calls are saved, else none (the page says how to save some)
+ */
+static void _ui_historyOpen(void)
+{
+    uint8_t mode = state.channel.mode;
+    if (!_ui_historyShown(mode)) {
+        mode = OPMODE_NONE;
+        for (size_t m = 0; m < HISTORY_MODES; m++) {
+            if (_ui_historyShown(historyModes[m])) {
+                mode = historyModes[m];
+                break;
+            }
+        }
+    }
+    ui_state.last_main_state = state.ui_screen;
+    _ui_historyShow(mode, state.ui_screen);
+}
+
 #endif
 
 /**
  * DMR keys on the main screens:
  * - #: timeslot shown, both, 1 or 2;
  * - *: only the colour code heard, or any again;
- * - 0: recent calls.
+ * - 0: recent calls;
+ * - red during a call (DMR and NXDN): stop it, until it ends; without one,
+ *   red does what it does on the screen.
  *
  * @return true if the key was used.
  */
 static bool _ui_dmrKeys(kbd_msg_t msg)
 {
+    if((msg.keys & KEY_ESC) && !msg.long_press)
+    {
+        if((state.channel.mode == OPMODE_DMR)
+           && dmrStatus_stopCall(getTick()))
+        {
+            dmrSpeech_drop();
+            return true;
+        }
+#ifdef CONFIG_NXDN_RX
+        if((state.channel.mode == OPMODE_NXDN)
+           && nxdnStatus_stopCall(getTick()))
+        {
+            dmrSpeech_drop();
+            return true;
+        }
+#endif
+    }
+
     if((state.channel.mode != OPMODE_DMR) || msg.long_press)
         return false;
 
@@ -1501,6 +1805,55 @@ static void _ui_tonePickKey(kbd_msg_t msg, bool *sync_rtx)
  * @param item: enum settingsFMItems.
  * @param step: +1 or -1.
  */
+/**
+ * Change a setting of Settings > Radio that steps (not the offset).
+ *
+ * @param item: enum settingsRadioItems.
+ * @param step: +1 or -1.
+ */
+static void _ui_changeRadioSetting(uint8_t item, int step)
+{
+    switch (item) {
+#ifdef CONFIG_ROGER_BEEP
+        case R_TALK_PERMIT:
+            state.settings.talkPermit =
+                (uint8_t)((state.settings.talkPermit + TALK_PERMIT_STYLES + step)
+                          % TALK_PERMIT_STYLES);
+            break;
+        case R_ROGER_BEEP:
+            state.settings.rogerBeep =
+                (uint8_t)((state.settings.rogerBeep + ROGER_BEEP_STYLES + step)
+                          % ROGER_BEEP_STYLES);
+            break;
+#endif
+#ifdef CONFIG_VOX
+        case R_VOX:
+            state.settings.voxLevel =
+                (uint8_t)((state.settings.voxLevel + VOX_LEVELS + 1 + step)
+                          % (VOX_LEVELS + 1));
+            break;
+        case R_VOX_DELAY:
+            state.settings.voxDelay =
+                (uint8_t)((state.settings.voxDelay + VOX_DELAYS + step)
+                          % VOX_DELAYS);
+            break;
+#endif
+#ifdef CONFIG_SCAN
+        case R_SCAN_RESUME:
+            state.settings.scanResume =
+                (uint8_t)((state.settings.scanResume + SCAN_RESUME_NUM + step)
+                          % SCAN_RESUME_NUM);
+            break;
+        case R_SCAN_MODES:
+            state.settings.scanAllModes = !state.settings.scanAllModes;
+            break;
+#endif
+        default:
+            (void)step;
+            break;
+    }
+}
+
 static void _ui_changeFmSetting(uint8_t item, int step)
 {
     static const uint32_t powers[] = { 1000, 2500, 5000 };
@@ -1558,48 +1911,17 @@ static void _ui_changeFmSetting(uint8_t item, int step)
             break;
         }
 
-#ifdef CONFIG_ROGER_BEEP
-        case FM_TALK_PERMIT:
-            state.settings.talkPermit =
-                (uint8_t)((state.settings.talkPermit + TALK_PERMIT_STYLES + step)
-                          % TALK_PERMIT_STYLES);
-            break;
-
-        case FM_ROGER_BEEP:
-            state.settings.rogerBeep =
-                (uint8_t)((state.settings.rogerBeep + ROGER_BEEP_STYLES + step)
-                          % ROGER_BEEP_STYLES);
-            break;
-#endif
-
 #ifdef CONFIG_DTMF
         case FM_TX_HASH:
             state.settings.txHash1750 = !state.settings.txHash1750;
             break;
 #endif
-
-
-#ifdef CONFIG_VOX
-        case FM_VOX:
-            state.settings.voxLevel =
-                (uint8_t)((state.settings.voxLevel + VOX_LEVELS + 1 + step)
-                          % (VOX_LEVELS + 1));
-            break;
-
-        case FM_VOX_DELAY:
-            state.settings.voxDelay =
-                (uint8_t)((state.settings.voxDelay + VOX_DELAYS + step)
-                          % VOX_DELAYS);
+#ifdef CONFIG_TETRA_CALLREC
+        case FM_SAVE_CALLS:
+            _ui_toggleSaveMode(OPMODE_FM);
             break;
 #endif
 
-#ifdef CONFIG_SCAN
-        case FM_SCAN_RESUME:
-            state.settings.scanResume =
-                (uint8_t)((state.settings.scanResume + SCAN_RESUME_NUM + step)
-                          % SCAN_RESUME_NUM);
-            break;
-#endif
 
         case FM_RX_TONE: {
             uint8_t idx = state.channel.fm.rxTone;
@@ -1705,15 +2027,26 @@ static void _ui_fastCopyApply(bool *sync_rtx)
 
 #ifdef CONFIG_SCAN
 /*
- * FM scan, from a long 0: memory mode goes through the memory channels (the
- * FM ones), VFO mode steps the frequency through its band. It hops on each
- * status update (100 ms) while nothing is heard, and stops where the
- * squelch opens.
+ * Scan, from a long 0: memory mode goes through the memory channels of the
+ * mode in use (FM, M17, DMR or NXDN), or of all four (Settings > FM > Scan),
+ * VFO mode steps the FM frequency through its band. It hops on each status
+ * update (100 ms) while nothing is heard, and stops on a call: the squelch
+ * open in FM, a call decoded in the digital modes. A digital channel with
+ * no carrier is left at once; with one, the scan waits a little for a call.
+ * T mode is left out: its control channel always transmits.
  */
 
 /* After a hop, before the signal there counts: the rtx thread retunes and
  * the RSSI filter settles */
 #define SCAN_SETTLE_MS 90
+/* After a hop to another mode: the mode starts (audio, receiver) */
+#define SCAN_SWITCH_SETTLE_MS 300
+/* A carrier on a digital channel: how long to wait for a call there. DMR
+ * names a call from its header, else from a voice superframe (360 ms) */
+#define SCAN_DMR_MS 900
+#define SCAN_DIGITAL_MS 600
+/* A carrier for the digital modes with the squelch off */
+#define SCAN_CARRIER_DBM (-120)
 /* A carrier on a channel with a receive tone: how long to wait for the
  * tone before going on */
 #define SCAN_TONE_MS 600
@@ -1795,11 +2128,12 @@ static int32_t _ui_memoryChannelOfMode(int32_t from, int dir, uint8_t mode)
 }
 
 /* Last memory channel used in each mode, -1 for none yet */
-static int16_t memoryIndexOfMode[OPMODE_TETRA + 1] = { -1, -1, -1, -1, -1 };
+static int16_t memoryIndexOfMode[OPMODE_NXDN + 1] = { -1, -1, -1, -1, -1,
+                                                    -1 };
 
 /* Last VFO of each mode: red keeps to the mode it is in, both ways */
-static channel_t vfoOfMode[OPMODE_TETRA + 1];
-static bool vfoOfModeSet[OPMODE_TETRA + 1];
+static channel_t vfoOfMode[OPMODE_NXDN + 1];
+static bool vfoOfModeSet[OPMODE_NXDN + 1];
 
 /**
  * The VFO to go back to from memory mode: the last one of the memory
@@ -1808,7 +2142,7 @@ static bool vfoOfModeSet[OPMODE_TETRA + 1];
 static void _ui_fsm_vfoOfMode(void)
 {
     uint8_t mode = state.channel.mode;
-    if((mode > OPMODE_TETRA) || (state.vfo_channel.mode == mode))
+    if((mode > OPMODE_NXDN) || (state.vfo_channel.mode == mode))
         return;
 
     if(vfoOfModeSet[mode])
@@ -1834,7 +2168,7 @@ static int _ui_fsm_enterMemory(bool *sync_rtx)
 {
     uint8_t mode = state.channel.mode;
     int32_t from = state.channel_index;
-    if((mode <= OPMODE_TETRA) && (memoryIndexOfMode[mode] >= 0))
+    if((mode <= OPMODE_NXDN) && (memoryIndexOfMode[mode] >= 0))
         from = memoryIndexOfMode[mode];
 
     int32_t idx = _ui_memoryChannelOfMode(from, 1, mode);
@@ -1855,7 +2189,7 @@ static int _ui_fsm_enterMemory(bool *sync_rtx)
  */
 static bool _ui_fsm_toModePlace(uint8_t from, uint8_t to, bool *sync_rtx)
 {
-    if((from > OPMODE_TETRA) || (to > OPMODE_TETRA))
+    if((from > OPMODE_NXDN) || (to > OPMODE_NXDN))
         return false;
 
     if(state.ui_screen == MAIN_MEM)
@@ -1943,20 +2277,79 @@ static void _ui_fsm_stepMemory(int dir, bool *sync_rtx)
 }
 #endif /* UI_MEMORY_BY_MODE */
 
-/** The next memory channel, the FM ones only */
+/** @return true for a mode whose channels the scan goes through */
+static bool _ui_scanModeOk(uint8_t mode)
+{
+    if(state.ui_screen != MAIN_MEM)
+        return mode == OPMODE_FM;
+    if(!state.settings.scanAllModes)
+        return mode == ui_state.scan_mode;
+    switch(mode)
+    {
+        case OPMODE_FM:
+        #ifdef CONFIG_M17
+        case OPMODE_M17:
+        #endif
+        #ifdef CONFIG_DMR_RX
+        case OPMODE_DMR:
+        #endif
+        #ifdef CONFIG_NXDN_RX
+        case OPMODE_NXDN:
+        #endif
+            return true;
+        default:
+            return false;
+    }
+}
+
+/**
+ * @return true while a call is heard: the squelch open in FM, a call
+ * decoded in M17, DMR and NXDN.
+ */
+static bool _ui_scanHeard(void)
+{
+    switch(state.channel.mode)
+    {
+        #ifdef CONFIG_DMR_RX
+        case OPMODE_DMR:
+        {
+            struct dmrStatus ds;
+            dmr_getStatus(&ds);
+            for(int i = 0; i < 3; i++)
+                if(ds.slot[i].active)
+                    return true;
+            return false;
+        }
+        #endif
+        #ifdef CONFIG_NXDN_RX
+        case OPMODE_NXDN:
+        {
+            struct nxdnStatus ns;
+            nxdn_getStatus(&ns);
+            return ns.current.active;
+        }
+        #endif
+        default:
+            return rtx_rxSquelchOpen();
+    }
+}
+
+/** The next memory channel of the modes scanned */
 static void _ui_scanHopMemory(bool *sync_rtx)
 {
     uint16_t count = ui_state.scan_count;
     int32_t idx = state.channel_index;
+    uint8_t mode = state.channel.mode;
 
     for(uint16_t tries = 0; tries < count; tries++)
     {
         idx = (idx + ui_state.scan_dir + count) % count;
         if((_ui_fsm_loadChannel((int16_t)idx, sync_rtx) != -1)
            && (state.channel_index == idx)
-           && (state.channel.mode == OPMODE_FM))
-            return;
+           && _ui_scanModeOk(state.channel.mode))
+            break;
     }
+    ui_state.scan_switched = (state.channel.mode != mode);
 }
 
 /** The next frequency, one step on, within the band of the current one */
@@ -1990,6 +2383,7 @@ static void _ui_scanHopVfo(bool *sync_rtx)
 
 static void _ui_scanHop(long long now, bool *sync_rtx)
 {
+    ui_state.scan_switched = false;
     if(state.ui_screen == MAIN_MEM)
         _ui_scanHopMemory(sync_rtx);
     else
@@ -2007,11 +2401,13 @@ static void _ui_scanStop(void)
 }
 
 /**
- * Long 0 in FM, on the main screens: start scanning upwards.
+ * Long 0 on the main screens: start scanning upwards. In memory mode from
+ * FM, M17, DMR or NXDN, in VFO mode from FM.
  */
 static void _ui_scanStart(bool *sync_rtx)
 {
-    if(state.channel.mode != OPMODE_FM)
+    ui_state.scan_mode = state.channel.mode;
+    if(!_ui_scanModeOk(state.channel.mode))
         return;
 
     if(state.ui_screen == MAIN_MEM)
@@ -2021,14 +2417,33 @@ static void _ui_scanStart(bool *sync_rtx)
             return;
     }
 
+    ui_state.scan_from_index = (int16_t)state.channel_index;
+    ui_state.scan_from = state.channel;
     ui_state.scan_on = true;
     ui_state.scan_dir = 1;
     _ui_scanHop(getTick(), sync_rtx);
 }
 
+/** Stopped on the keypad: back on the channel it started from */
+static void _ui_scanStopBack(bool *sync_rtx)
+{
+    _ui_scanStop();
+    if(state.ui_screen == MAIN_MEM)
+    {
+        _ui_fsm_loadChannel(ui_state.scan_from_index, sync_rtx);
+    }
+    else
+    {
+        state.channel = ui_state.scan_from;
+        state.vfo_channel = state.channel;
+        *sync_rtx = true;
+    }
+}
+
 /**
- * Keys while scanning: up and down turn it that way and hop at once, any
- * other key stops it on the channel where it is.
+ * Keys while scanning: up and down turn it that way and hop at once; green
+ * while it waits on a signal stops it there, any other key stops it back on
+ * the channel it started from.
  *
  * @return true if the key was used.
  */
@@ -2051,9 +2466,13 @@ static bool _ui_scanKey(kbd_msg_t msg, bool *sync_rtx)
         ui_state.scan_dir = -1;
         _ui_scanHop(getTick(), sync_rtx);
     }
-    else
+    else if((msg.keys & KEY_ENTER) && ui_state.scan_stopped)
     {
         _ui_scanStop();
+    }
+    else
+    {
+        _ui_scanStopBack(sync_rtx);
     }
     return true;
 }
@@ -2066,17 +2485,19 @@ static void _ui_scanTick(long long now, bool *sync_rtx)
     if(!ui_state.scan_on)
         return;
 
-    // Out of the main screens, out of FM or transmitting (PTT or VOX): over
+    // Out of the main screens, out of the modes scanned (side key + 5) or
+    // transmitting (PTT or VOX): over
     bool main = (state.ui_screen == MAIN_MEM) || (state.ui_screen == MAIN_VFO);
     bool tx = platform_getPttStatus()
            || (rtx_getCurrentStatus().opStatus == TX);
-    if(!main || (state.channel.mode != OPMODE_FM) || tx)
+    if(!main || !_ui_scanModeOk(state.channel.mode) || tx)
     {
         _ui_scanStop();
         return;
     }
 
-    bool open = rtx_rxSquelchOpen();
+    bool fm = (state.channel.mode == OPMODE_FM);
+    bool open = _ui_scanHeard();
 
     if(ui_state.scan_stopped)
     {
@@ -2093,12 +2514,15 @@ static void _ui_scanTick(long long now, bool *sync_rtx)
         return;
     }
 
-    if((now - ui_state.scan_tick) < SCAN_SETTLE_MS)
+    long long since = now - ui_state.scan_tick;
+    if(since < (ui_state.scan_switched ? SCAN_SWITCH_SETTLE_MS
+                                       : SCAN_SETTLE_MS))
         return;
 
     if(open)
     {
-        if(++ui_state.scan_opens < SCAN_OPENS)
+        // A digital call is decoded: no need to see it twice
+        if(fm && (++ui_state.scan_opens < SCAN_OPENS))
             return;
         if(state.settings.scanResume == SCAN_RESUME_STOP)
         {
@@ -2115,9 +2539,23 @@ static void _ui_scanTick(long long now, bool *sync_rtx)
     // A carrier, but the tone squelch is still closed: wait a little for
     // the tone, unless it is someone else's
     rssi_t sql = -127 + (state.settings.sqlLevel * 66) / 15;
-    if(state.channel.fm.rxToneEn && (rtx_getRssi() > sql + 1)
-       && ((now - ui_state.scan_tick) < SCAN_TONE_MS))
+    if(fm && state.channel.fm.rxToneEn && (rtx_getRssi() > sql + 1)
+       && (since < SCAN_TONE_MS))
         return;
+
+    // A carrier on a digital channel: wait a little for a call to be
+    // decoded there; none, go on at once
+    if(!fm)
+    {
+        rssi_t carrier = (state.settings.sqlLevel == 0) ? SCAN_CARRIER_DBM
+                                                        : sql;
+        long long wait = (state.channel.mode == OPMODE_DMR) ? SCAN_DMR_MS
+                                                            : SCAN_DIGITAL_MS;
+        if(ui_state.scan_switched)
+            wait += SCAN_SWITCH_SETTLE_MS;
+        if((rtx_getRssi() > carrier) && (since < wait))
+            return;
+    }
 
     _ui_scanHop(now, sync_rtx);
 }
@@ -2244,9 +2682,12 @@ static void _ui_callsLeave(void)
     if(ui_state.calls_from_menu)
     {
 #ifdef UI_CALL_HISTORY
-        // Back to Menu > Saved calls, on the TETRA row
+        // Back to Menu > Saved calls, on the mode's row
         state.ui_screen = CALLS_MENU;
-        ui_state.menu_selected = HISTORY_MODES;
+        ui_state.menu_selected = 0;
+        for(uint8_t m = 0; m < HISTORY_MODES; m++)
+            if(callsMenuModes[m] == _ui_callListModeGet())
+                ui_state.menu_selected = m;
 #else
         _ui_menuBack(MENU_TOP);
 #endif
@@ -2275,6 +2716,17 @@ static void _ui_callsKey(kbd_msg_t msg)
         return;
 
     uint16_t count = _ui_callCount();
+#ifdef UI_CALL_HISTORY
+    // * and # (or left and right): the other modes' calls
+    if(msg.keys & (KEY_STAR | KEY_HASH | KEY_LEFT | KEY_RIGHT))
+    {
+        int dir = (msg.keys & (KEY_HASH | KEY_RIGHT)) ? 1 : -1;
+        if(_ui_callListModeGet() != OPMODE_NONE)
+            _ui_callListMode(_ui_historyNeighbour(_ui_callListModeGet(), dir));
+        ui_state.menu_selected = 0;
+        return;
+    }
+#endif
     if(msg.keys & (KEY_UP | KNOB_LEFT))
     {
         if(ui_state.menu_selected > 0)
@@ -2309,6 +2761,8 @@ static void _ui_callsKey(kbd_msg_t msg)
 /** Hold the talkgroup (or radio) of a call, back on the main screen */
 static void _ui_callHold(const struct uiCall *c)
 {
+    if(c->mode != OPMODE_TETRA)
+        return;
     uint32_t ssi = (c->dst != 0) ? c->dst : c->src;
     if(ssi != 0)
         tetraIds_hold(ssi);
@@ -3067,10 +3521,21 @@ static void _ui_changeTimer(int variation)
 
 static uint8_t _ui_dimPercent(void);
 
-/** The dim level up or down, between DIM_LEVEL_MIN and DIM_LEVEL_MAX % */
-static void _ui_changeDimLevel(int step)
+/**
+ * The dim level one step up or down: 5, 10, 20 ... 90 %. A level typed in
+ * between goes to the next step that way.
+ *
+ * @param dir: +1 or -1.
+ */
+static void _ui_changeDimLevel(int dir)
 {
-    int pct = _ui_dimPercent() + step;
+    int pct = _ui_dimPercent();
+    if (dir > 0)
+        pct = (pct < 10) ? 10 : (pct / DIM_LEVEL_STEP + 1) * DIM_LEVEL_STEP;
+    else if (pct <= 10)
+        pct = DIM_LEVEL_MIN;
+    else
+        pct = ((pct - 1) / DIM_LEVEL_STEP) * DIM_LEVEL_STEP;
     if (pct < DIM_LEVEL_MIN)
         pct = DIM_LEVEL_MIN;
     if (pct > DIM_LEVEL_MAX)
@@ -3253,13 +3718,8 @@ int _ui_handleToneSelectScroll(bool direction_up)
     return 1;
 }
 
-/**
- * Next radio mode: FM, M17, TETRA, DMR (the ones built in). Side key + 5,
- * or a long 5 on the main screens.
- */
-static void _ui_cycleMode(bool *sync_rtx, enum vpQueueFlags queueFlags)
-{
-    static const uint8_t modes[] = {
+/* The radio modes built in, in the order a long 5 goes through them */
+static const uint8_t uiModes[] = {
         OPMODE_FM,
         #ifdef CONFIG_M17
         OPMODE_M17,
@@ -3270,14 +3730,18 @@ static void _ui_cycleMode(bool *sync_rtx, enum vpQueueFlags queueFlags)
         #ifdef CONFIG_DMR_RX
         OPMODE_DMR,
         #endif
-    };
-    size_t count = sizeof(modes) / sizeof(modes[0]);
-    size_t i = 0;
+        #ifdef CONFIG_NXDN_RX
+        OPMODE_NXDN,
+        #endif
+};
+#define UI_MODE_COUNT (sizeof(uiModes) / sizeof(uiModes[0]))
 
-    // An unknown mode goes back to the first, so that it is not locked out
-    while((i < count) && (modes[i] != state.channel.mode))
-        i++;
-    uint8_t next = modes[(i + 1) % count];
+/**
+ * Change to a radio mode, to its own place (_ui_fsm_toModePlace()).
+ */
+static void _ui_setMode(uint8_t next, bool *sync_rtx,
+                        enum vpQueueFlags queueFlags)
+{
     #ifdef UI_MEMORY_BY_MODE
     if(_ui_fsm_toModePlace(state.channel.mode, next, sync_rtx))
     {
@@ -3288,6 +3752,112 @@ static void _ui_cycleMode(bool *sync_rtx, enum vpQueueFlags queueFlags)
     state.channel.mode = next;
     *sync_rtx = true;
     vp_announceRadioMode(state.channel.mode, queueFlags);
+}
+
+/**
+ * Next radio mode: FM, M17, TETRA, DMR, NXDN (the ones built in). Side key + 5,
+ * or a long 5 on the main screens.
+ */
+static void _ui_cycleMode(bool *sync_rtx, enum vpQueueFlags queueFlags)
+{
+    size_t i = 0;
+
+    // An unknown mode goes back to the first, so that it is not locked out
+    while((i < UI_MODE_COUNT) && (uiModes[i] != state.channel.mode))
+        i++;
+    #ifdef CONFIG_SPECTRUM
+    // From the spectrum view (FM only): back to the main screen first, so
+    // that memory mode stays memory mode
+    if(state.ui_screen == SPECTRUM)
+    {
+        spectrum_stop();
+        state.ui_screen = ui_state.last_main_state;
+    }
+    #endif
+    _ui_setMode(uiModes[(i + 1) % UI_MODE_COUNT], sync_rtx, queueFlags);
+}
+
+/* Settings changed from outside the UI (ui_settingsChanged()) */
+static volatile bool settingsChanged = false;
+
+void ui_settingsChanged(void)
+{
+    settingsChanged = true;
+    ui_pushEvent(EVENT_STATUS, 0);
+}
+
+/**
+ * Settings changed from outside: the backlight as they say (dimmed, or off
+ * in standby, as it was) and the rtx configured again (squelch, M17).
+ */
+static void _ui_takeSettingsChange(bool *sync_rtx)
+{
+    if(!settingsChanged)
+        return;
+    settingsChanged = false;
+    if(!standby)
+        display_setBacklightLevel(dimmed ? _ui_dimLevel()
+                                         : state.settings.brightness);
+#ifdef CONFIG_DMR_RX
+    _ui_dmrApplySettings();
+#endif
+#ifdef CONFIG_NXDN_RX
+    _ui_nxdnApplySettings();
+#endif
+    *sync_rtx = true;
+}
+
+/* A mode asked for from outside the UI (ui_requestMode()), -1 for none */
+static volatile int16_t requestedMode = -1;
+
+bool ui_requestMode(uint8_t mode)
+{
+    size_t i = 0;
+    while((i < UI_MODE_COUNT) && (uiModes[i] != mode))
+        i++;
+    if(i == UI_MODE_COUNT)
+        return false;
+
+    requestedMode = mode;
+    ui_pushEvent(EVENT_STATUS, 0);
+    return true;
+}
+
+uint8_t ui_modesBuiltIn(uint8_t *modes, uint8_t max)
+{
+    uint8_t n = 0;
+    for(size_t i = 0; (i < UI_MODE_COUNT) && (n < max); i++)
+        modes[n++] = uiModes[i];
+    return n;
+}
+
+static void _ui_chEntryCancel(void);
+
+/**
+ * The mode asked for with ui_requestMode(), as a long 5 would change it,
+ * from the main screen. Not while transmitting: the request is dropped.
+ */
+static void _ui_takeModeRequest(bool txOngoing, bool *sync_rtx)
+{
+    int16_t mode = requestedMode;
+    if(mode < 0)
+        return;
+    requestedMode = -1;
+    if(txOngoing || (rtx_getCurrentStatus().opStatus == TX))
+        return;
+    if((state.ui_screen != MAIN_VFO) && (state.ui_screen != MAIN_MEM))
+    {
+        state.ui_screen = (ui_state.last_main_state == MAIN_MEM) ? MAIN_MEM
+                                                                 : MAIN_VFO;
+        ui_state.edit_mode = false;
+        macro_menu = false;
+    }
+    _ui_chEntryCancel();
+    #ifdef CONFIG_SCAN
+    _ui_scanStop();
+    #endif
+    if(state.channel.mode != (uint8_t)mode)
+        _ui_setMode((uint8_t)mode, sync_rtx, vp_getVoiceLevelQueueFlags());
 }
 
 /**
@@ -3326,10 +3896,14 @@ static void _ui_chEntryConfirm(bool *sync_rtx)
     if(number == 0)
         return;
 
-    if((_ui_fsm_loadChannel(number - 1, sync_rtx) != -1)
-       && (state.channel_index == number - 1))
+    // The number among the channels of the mode in use, as shown
+    int32_t idx = _ui_indexOfNumber(number, state.channel.mode);
+    if(idx < 0)
+        return;
+    if((_ui_fsm_loadChannel((int16_t)idx, sync_rtx) != -1)
+       && (state.channel_index == idx))
     {
-        vp_announceChannelName(&state.channel, state.channel_index + 1,
+        vp_announceChannelName(&state.channel, state.channel_number,
                                vp_getVoiceLevelQueueFlags());
     }
 }
@@ -3413,24 +3987,22 @@ static bool _ui_memNumberKeys(kbd_msg_t msg, bool *sync_rtx)
     if((digit == 0) && !typing && (state.channel.mode == OPMODE_TETRA))
         return false;
     #endif
-    #ifdef CONFIG_DMR_RX
-    if((digit == 0) && !typing && (state.channel.mode == OPMODE_DMR))
-        return false;
+    #ifdef CONFIG_SCAN
+    // Long 0: scan (FM, M17, DMR, NXDN); once a number is started, still a
+    // digit
+    if((digit == 0) && !typing && msg.long_press
+       && (state.channel.mode != OPMODE_TETRA))
+    {
+        memPendingKey = 0;
+        _ui_scanStart(sync_rtx);
+        return true;
+    }
     #endif
-
     if(msg.long_press)
     {
         memPendingKey = 0;
         if(digit == 0)
         {
-            #ifdef CONFIG_SCAN
-            // Long 0 in FM: scan; once a number is started, still a digit
-            if(!typing && (state.channel.mode == OPMODE_FM))
-            {
-                _ui_scanStart(sync_rtx);
-                return true;
-            }
-            #endif
             _ui_chEntryDigit(0, sync_rtx);
             return true;
         }
@@ -3607,6 +4179,11 @@ static void _ui_fsm_menuMacro(kbd_msg_t msg, bool *sync_rtx)
                 *sync_rtx = true;
                 vp_announceBandwidth(state.channel.bandwidth, queueFlags);
             }
+#ifdef CONFIG_DMR_RX
+            // DMR: the timeslot shown (both, then TS1, TS2), as #
+            else if(state.channel.mode == OPMODE_DMR)
+                _ui_changeDmrSetting(DMR_TIMESLOT, 1);
+#endif
             break;
         case 5:
             _ui_cycleMode(sync_rtx, queueFlags);
@@ -3937,6 +4514,27 @@ void ui_init()
 #ifdef CONFIG_DMR_RX
     _ui_dmrApplySettings();
 #endif
+#ifdef CONFIG_NXDN_RX
+    _ui_nxdnApplySettings();
+#endif
+
+    // Turned off on a memory channel: start on it again, the VFO kept
+    state.vfo_channel = state.channel;
+    if(state.settings.memChannel != 0)
+    {
+        bool sync = false;
+        if(_ui_fsm_loadChannel((int16_t)(state.settings.memChannel - 1),
+                               &sync) != -1)
+        {
+            state.ui_screen = MAIN_MEM;
+            ui_state.last_main_state = MAIN_MEM;
+        }
+        else
+        {
+            // Not in the channel list any more
+            state.settings.memChannel = 0;
+        }
+    }
 }
 
 void ui_drawSplashScreen()
@@ -3967,8 +4565,27 @@ void ui_drawSplashScreen()
     vp_announceSplashScreen();
 }
 
+/**
+ * The memory channel in use, kept with the settings, so that the radio
+ * starts on it again (ui_init()); 0 in VFO mode. Only on the main screens:
+ * a menu keeps what was there.
+ */
+static void _ui_rememberMemory(void)
+{
+    uint16_t want;
+    if(state.ui_screen == MAIN_MEM)
+        want = (uint16_t)(state.channel_index + 1);
+    else if(state.ui_screen == MAIN_VFO)
+        want = 0;
+    else
+        return;
+    if(state.settings.memChannel != want)
+        state.settings.memChannel = want;
+}
+
 void ui_saveState()
 {
+    _ui_rememberMemory();
     last_state = state;
 }
 
@@ -4054,6 +4671,7 @@ static bool _ui_repeatScreen()
         case SETTINGS_DISPLAY:
         case SETTINGS_GPS:
         case SETTINGS_RADIO:
+        case SETTINGS_REPEATER:
         case SETTINGS_M17:
         case SETTINGS_FM:
         case SETTINGS_ACCESSIBILITY:
@@ -4069,7 +4687,6 @@ static bool _ui_repeatScreen()
         case SETTINGS_DMR:
 #endif
 #ifdef UI_CALL_HISTORY
-        case CALL_HISTORY:
         case CALLS_MENU:
 #endif
             return true;
@@ -4087,23 +4704,99 @@ static uint8_t num_entry_screen;
 static uint8_t num_entry_item;
 
 /**
+ * A screen timer from a number typed: the seconds shown (5 to 30), else
+ * minutes (1 to 59), else seconds again (60 and up); the nearest timer
+ * there is. 0 is off.
+ */
+static uint8_t _ui_timerFromTyped(uint32_t typed)
+{
+    if (typed == 0)
+        return TIMER_OFF;
+    long long ms = (typed < 60 && (typed % 5 != 0 || typed > 30))
+                 ? typed * 60000LL : typed * 1000LL;
+    uint8_t best = TIMER_5S;
+    for (uint8_t t = TIMER_5S; t <= TIMER_1H; t++) {
+        long long d = _ui_timerMs(t) - ms, bd = _ui_timerMs(best) - ms;
+        if ((d < 0 ? -d : d) < (bd < 0 ? -bd : bd))
+            best = t;
+    }
+    return best;
+}
+
+/** Transmit power from watts typed: the nearest level (1, 2.5 or 5 W) */
+static uint32_t _ui_powerFromTyped(uint32_t watts)
+{
+    return (watts <= 1) ? 1000 : (watts <= 3) ? 2500 : 5000;
+}
+
+#ifdef CONFIG_VOX
+/** VOX hang time from seconds typed: the nearest choice */
+static uint8_t _ui_voxDelayFromTyped(uint32_t seconds)
+{
+    uint8_t best = 0;
+    for (uint8_t d = 1; d < VOX_DELAYS; d++) {
+        long a = (long)vox_hangMs(d) - (long)seconds * 1000;
+        long b = (long)vox_hangMs(best) - (long)seconds * 1000;
+        if ((a < 0 ? -a : a) < (b < 0 ? -b : b))
+            best = d;
+    }
+    return best;
+}
+#endif
+
+/**
+ * The squelch level from a level typed in dBm, without its minus sign
+ * (110 for -110 dBm): the nearest level; 0 is off.
+ */
+static uint8_t _ui_squelchFromTyped(uint32_t dbm)
+{
+    if (dbm == 0)
+        return 0;
+    uint8_t best = 1;
+    for (uint8_t l = 2; l <= 15; l++) {
+        int a = -127 + l * 66 / 15 + (int)dbm;
+        int b = -127 + best * 66 / 15 + (int)dbm;
+        if ((a < 0 ? -a : a) < (b < 0 ? -b : b))
+            best = l;
+    }
+    return best;
+}
+
+/**
  * The range of the selected menu item, when it is a number that can be typed.
+ * A number below the minimum is not applied yet (more digits may follow),
+ * except 0 where that is allowed.
  *
+ * @param zero: set if 0 is a value of its own (off).
  * @return true if it is one.
  */
-static bool _ui_menuNumberRange(uint32_t *min, uint32_t *max)
+static bool _ui_menuNumberRange(uint32_t *min, uint32_t *max, bool *zero)
 {
     *min = 0;
+    *zero = false;
     switch (state.ui_screen)
     {
-#ifdef CONFIG_SCREEN_BRIGHTNESS
         case SETTINGS_DISPLAY:
-            if (ui_state.menu_selected != D_BRIGHTNESS)
-                return false;
-            *min = 5;
-            *max = 100;
-            return true;
+            switch (ui_state.menu_selected)
+            {
+#ifdef CONFIG_SCREEN_BRIGHTNESS
+                case D_BRIGHTNESS:
+                    *min = 5;
+                    *max = 100;
+                    return true;
 #endif
+                case D_TIMER:
+                case D_DIM_TIMER:
+                    *max = 3600;
+                    *zero = true;
+                    return true;
+                case D_DIM_LEVEL:
+                    *min = DIM_LEVEL_MIN;
+                    *max = DIM_LEVEL_MAX;
+                    return true;
+                default:
+                    return false;
+            }
 #ifdef CONFIG_M17
         case SETTINGS_M17:
             *max = 15;
@@ -4112,14 +4805,34 @@ static bool _ui_menuNumberRange(uint32_t *min, uint32_t *max)
         case SETTINGS_FM:
             switch (ui_state.menu_selected)
             {
-#ifdef CONFIG_VOX
-                case FM_VOX:
-                    *max = VOX_LEVELS;
+                case FM_SQUELCH:
+                    /* -61 to -127 dBm, typed without the minus */
+                    *min = 61;
+                    *max = 127;
+                    *zero = true;
                     return true;
-#endif
+                case FM_POWER:
+                    *min = 1;
+                    *max = 5;
+                    return true;
                 default:
                     return false;
             }
+#ifdef CONFIG_VOX
+        case SETTINGS_RADIO:
+            switch (_ui_radioItemAt(SETTINGS_RADIO, ui_state.menu_selected))
+            {
+                case R_VOX:
+                    *max = VOX_LEVELS;
+                    return true;
+                case R_VOX_DELAY:
+                    *min = 1;
+                    *max = 3;
+                    return true;
+                default:
+                    return false;
+            }
+#endif
 #ifdef CONFIG_DMR_TX
         case SETTINGS_DMR:
             switch (ui_state.menu_selected)
@@ -4132,9 +4845,33 @@ static bool _ui_menuNumberRange(uint32_t *min, uint32_t *max)
                     *min = 1;
                     *max = DMR_TX_ID_MAX;
                     return true;
-#ifdef CONFIG_VOX
-                case DMR_VOX:
-                    *max = VOX_LEVELS;
+                case DMR_POWER:
+                    *min = 1;
+                    *max = 5;
+                    return true;
+                default:
+                    return false;
+            }
+#endif
+#ifdef CONFIG_NXDN_RX
+        case SETTINGS_NXDN:
+            switch (ui_state.menu_selected)
+            {
+                case NXDN_RAN:
+                    *max = 63;
+                    return true;
+#ifdef CONFIG_NXDN_TX
+                case NXDN_TX_RAN:
+                    *max = 63;
+                    return true;
+                case NXDN_TX_TG:
+                case NXDN_TX_ID:
+                    *min = 1;
+                    *max = 65535;
+                    return true;
+                case NXDN_POWER:
+                    *min = 1;
+                    *max = 5;
                     return true;
 #endif
                 default:
@@ -4150,12 +4887,28 @@ static void _ui_menuNumberSet(uint32_t value, bool *sync_rtx)
 {
     switch (state.ui_screen)
     {
-#ifdef CONFIG_SCREEN_BRIGHTNESS
         case SETTINGS_DISPLAY:
-            state.settings.brightness = value;
-            display_setBacklightLevel(state.settings.brightness);
-            break;
+            switch (ui_state.menu_selected)
+            {
+#ifdef CONFIG_SCREEN_BRIGHTNESS
+                case D_BRIGHTNESS:
+                    state.settings.brightness = value;
+                    display_setBacklightLevel(state.settings.brightness);
+                    break;
 #endif
+                case D_TIMER:
+                    state.settings.display_timer = _ui_timerFromTyped(value);
+                    break;
+                case D_DIM_TIMER:
+                    state.settings.dimTimer = _ui_timerFromTyped(value);
+                    break;
+                case D_DIM_LEVEL:
+                    state.settings.dimLevel = (uint8_t)value;
+                    break;
+                default:
+                    break;
+            }
+            break;
 #ifdef CONFIG_M17
         case SETTINGS_M17:
             state.settings.m17_can = value;
@@ -4165,16 +4918,33 @@ static void _ui_menuNumberSet(uint32_t value, bool *sync_rtx)
         case SETTINGS_FM:
             switch (ui_state.menu_selected)
             {
-#ifdef CONFIG_VOX
-                case FM_VOX:
-                    state.settings.voxLevel = value;
+                case FM_SQUELCH:
+                    state.settings.sqlLevel = _ui_squelchFromTyped(value);
                     break;
-#endif
+                case FM_POWER:
+                    state.channel.power = _ui_powerFromTyped(value);
+                    break;
                 default:
                     break;
             }
             *sync_rtx = true;
             break;
+#ifdef CONFIG_VOX
+        case SETTINGS_RADIO:
+            switch (_ui_radioItemAt(SETTINGS_RADIO, ui_state.menu_selected))
+            {
+                case R_VOX:
+                    state.settings.voxLevel = value;
+                    break;
+                case R_VOX_DELAY:
+                    state.settings.voxDelay = _ui_voxDelayFromTyped(value);
+                    break;
+                default:
+                    break;
+            }
+            *sync_rtx = true;
+            break;
+#endif
 #ifdef CONFIG_DMR_TX
         case SETTINGS_DMR:
             switch (ui_state.menu_selected)
@@ -4188,9 +4958,35 @@ static void _ui_menuNumberSet(uint32_t value, bool *sync_rtx)
                 case DMR_TX_ID:
                     state.settings.dmrTxId = value;
                     break;
-#ifdef CONFIG_VOX
-                case DMR_VOX:
-                    state.settings.dmrVoxLevel = (uint8_t)value;
+                case DMR_POWER:
+                    state.channel.power = _ui_powerFromTyped(value);
+                    break;
+                default:
+                    break;
+            }
+            *sync_rtx = true;
+            break;
+#endif
+#ifdef CONFIG_NXDN_RX
+        case SETTINGS_NXDN:
+            switch (ui_state.menu_selected)
+            {
+                case NXDN_RAN:
+                    state.settings.nxdnRan = (uint8_t)(value + 1);
+                    _ui_nxdnApplySettings();
+                    break;
+#ifdef CONFIG_NXDN_TX
+                case NXDN_TX_RAN:
+                    state.settings.nxdnTxRan = (uint8_t)(value + 1);
+                    break;
+                case NXDN_TX_TG:
+                    state.settings.nxdnTxTg = (uint16_t)value;
+                    break;
+                case NXDN_TX_ID:
+                    state.settings.nxdnTxId = (uint16_t)value;
+                    break;
+                case NXDN_POWER:
+                    state.channel.power = _ui_powerFromTyped(value);
                     break;
 #endif
                 default:
@@ -4206,8 +5002,8 @@ static void _ui_menuNumberSet(uint32_t value, bool *sync_rtx)
 
 /**
  * A number key on a menu item that holds a number sets it: 7 then 0 is 70.
- * Each digit is applied at once; a pause, another item, or a number too big
- * starts again from the digit.
+ * Each digit is applied at once, once the number is in range; a pause,
+ * another item, or a number too big starts again from the digit.
  *
  * @return true if the key was taken.
  */
@@ -4217,7 +5013,8 @@ static bool _ui_menuNumberKey(kbd_msg_t msg, bool *sync_rtx)
         return false;
 
     uint32_t min, max;
-    if (!_ui_menuNumberRange(&min, &max))
+    bool zero;
+    if (!_ui_menuNumberRange(&min, &max, &zero))
         return false;
 
     long long now = getTick();
@@ -4234,7 +5031,10 @@ static bool _ui_menuNumberKey(kbd_msg_t msg, bool *sync_rtx)
     num_entry_screen = state.ui_screen;
     num_entry_item = ui_state.menu_selected;
 
-    _ui_menuNumberSet((typed < min) ? min : typed, sync_rtx);
+    /* Below the minimum: wait for the next digit (7 on the way to 70),
+     * unless 0 is a value of its own */
+    if ((typed >= min) || (zero && typed == 0))
+        _ui_menuNumberSet(typed, sync_rtx);
     return true;
 }
 
@@ -4276,6 +5076,24 @@ void ui_updateFSM(bool *sync_rtx)
     }
 #endif // PLATFORM_TTWRPLUS
 
+    // Transmitting (PTT or VOX) stops a replay or a saved call playing: it
+    // would go on over the transmission
+    static bool wasTx = false;
+    bool nowTx = txOngoing || (rtx_getCurrentStatus().opStatus == TX);
+    if(nowTx && !wasTx)
+    {
+        #ifdef CONFIG_REPLAY
+        replay_stop();
+        #endif
+        #ifdef CONFIG_TETRA_CALLREC
+        uint32_t seq;
+        uint16_t played, length;
+        if(tetraCallRec_playing(&seq, &played, &length))
+            tetraCallRec_stop();
+        #endif
+    }
+    wasTx = nowTx;
+
     // Unlatch and exit from macro menu on PTT press
     if(macro_latched && txOngoing)
     {
@@ -4301,6 +5119,9 @@ void ui_updateFSM(bool *sync_rtx)
         state.txDisable = false;
         *sync_rtx = true;
     }
+
+    _ui_takeModeRequest(txOngoing, sync_rtx);
+    _ui_takeSettingsChange(sync_rtx);
 
     long long now = getTick();
     // Process pressed keys
@@ -4498,7 +5319,7 @@ void ui_updateFSM(bool *sync_rtx)
                         // Save VFO channel
                         state.vfo_channel = state.channel;
                         #ifdef UI_MEMORY_BY_MODE
-                        if(state.channel.mode <= OPMODE_TETRA)
+                        if(state.channel.mode <= OPMODE_NXDN)
                         {
                             vfoOfMode[state.channel.mode] = state.channel;
                             vfoOfModeSet[state.channel.mode] = true;
@@ -4514,7 +5335,7 @@ void ui_updateFSM(bool *sync_rtx)
                             state.ui_screen = MAIN_MEM;
                             // anounce the active channel name.
                             vp_announceChannelName(&state.channel,
-                                                   state.channel_index,
+                                                   state.channel_number,
                                                    queueFlags);
                         }
                     }
@@ -4782,7 +5603,7 @@ void ui_updateFSM(bool *sync_rtx)
                     {
                         #ifdef UI_MEMORY_BY_MODE
                         // Remembered for coming back in this mode
-                        if(state.channel.mode <= OPMODE_TETRA)
+                        if(state.channel.mode <= OPMODE_NXDN)
                             memoryIndexOfMode[state.channel.mode] =
                                 state.channel_index;
                         _ui_fsm_vfoOfMode();
@@ -4821,7 +5642,7 @@ void ui_updateFSM(bool *sync_rtx)
                             if (msg.long_press)
                             {
                                 vp_announceChannelSummary(&state.channel,
-                                                          state.channel_index+1,
+                                                          state.channel_number,
                                                           state.bank, vpAllInfo);
                             }
                             else
@@ -4840,7 +5661,7 @@ void ui_updateFSM(bool *sync_rtx)
                         _ui_fsm_loadChannel(state.channel_index + 1, sync_rtx);
                         #endif
                         vp_announceChannelName(&state.channel,
-                                               state.channel_index+1,
+                                               state.channel_number,
                                                queueFlags);
                     }
                     else if(msg.keys & KEY_DOWN || msg.keys & KNOB_LEFT)
@@ -4851,61 +5672,14 @@ void ui_updateFSM(bool *sync_rtx)
                         _ui_fsm_loadChannel(state.channel_index - 1, sync_rtx);
                         #endif
                         vp_announceChannelName(&state.channel,
-                                               state.channel_index+1,
+                                               state.channel_number,
                                                queueFlags);
                     }
                 }
                 break;
             // Top menu screen
             #ifdef UI_CALL_HISTORY
-            // Call history: Up and Down pick, Enter plays it and shows it
-            case CALL_HISTORY:
-            {
-                if(msg.long_press)
-                    break;
-                int count = _ui_historyCount(ui_state.history_mode);
-                if(msg.keys & KEY_UP || msg.keys & KNOB_LEFT)
-                {
-                    if(ui_state.menu_selected > 0)
-                        ui_state.menu_selected--;
-                }
-                else if(msg.keys & KEY_DOWN || msg.keys & KNOB_RIGHT)
-                {
-                    if(ui_state.menu_selected + 1 < count)
-                        ui_state.menu_selected++;
-                }
-                // * and # (or left and right): the other modes' calls
-                else if(msg.keys & (KEY_HASH | KEY_RIGHT))
-                    _ui_historyStepMode(1);
-                else if(msg.keys & (KEY_STAR | KEY_LEFT))
-                    _ui_historyStepMode(-1);
-                else if((msg.keys & KEY_ENTER) && count > 0)
-                {
-                    uint8_t index = _ui_historyAt(ui_state.history_mode,
-                                                  ui_state.menu_selected);
-                    if(index != 0)
-                    {
-                        ui_state.history_index = index;
-                        replay_playIndex(index);
-                        state.ui_screen = CALL_HISTORY_DETAIL;
-                    }
-                }
-                else if(msg.keys & (KEY_ESC | KEY_0))
-                {
-                    // Back where it was opened from: a main screen, or the
-                    // Saved calls menu on the mode's row
-                    state.ui_screen = ui_state.history_back;
-                    ui_state.menu_selected = 0;
-                    if(ui_state.history_back == CALLS_MENU)
-                    {
-                        for(uint8_t m = 0; m < HISTORY_MODES; m++)
-                            if(callsMenuModes[m] == ui_state.history_mode)
-                                ui_state.menu_selected = m;
-                    }
-                }
-                break;
-            }
-            // Menu > Saved calls: each mode's calls, then TETRA's list
+            // Menu > Saved calls: each mode's calls
             case CALLS_MENU:
             {
                 char entry[32];
@@ -4925,45 +5699,9 @@ void ui_updateFSM(bool *sync_rtx)
                     if(ui_state.menu_selected < HISTORY_MODES)
                         _ui_historyShow(callsMenuModes[ui_state.menu_selected],
                                         CALLS_MENU);
-                    #ifdef CONFIG_TETRA_CALLREC
-                    else
-                    {
-                        // TETRA's calls list, heard and saved
-                        ui_state.saved_delete_armed = false;
-                        ui_state.calls_from_menu = true;
-                        state.ui_screen = TETRA_RECENT;
-                    }
-                    #endif
                 }
                 else if(msg.keys & KEY_ESC)
                     _ui_menuBack(MENU_TOP);
-                break;
-            }
-            // One transmission: Enter plays it again, Up and Down go to the
-            // next one, red back to the list
-            case CALL_HISTORY_DETAIL:
-            {
-                if(msg.long_press)
-                    break;
-                struct replayStatus rs;
-                replay_get(&rs);
-                uint8_t place = _ui_historyPlace(ui_state.history_mode,
-                                                 ui_state.history_index);
-                // Up and Down: the newer and older calls of the same mode
-                if((msg.keys & KEY_UP || msg.keys & KNOB_LEFT) && place > 0)
-                    ui_state.history_index =
-                        _ui_historyAt(ui_state.history_mode, place - 1);
-                else if((msg.keys & KEY_DOWN || msg.keys & KNOB_RIGHT)
-                        && _ui_historyAt(ui_state.history_mode, place + 1) != 0)
-                    ui_state.history_index =
-                        _ui_historyAt(ui_state.history_mode, place + 1);
-                else if(msg.keys & KEY_ENTER)
-                    replay_playIndex(ui_state.history_index);
-                else if(msg.keys & KEY_ESC)
-                {
-                    ui_state.menu_selected = place;
-                    state.ui_screen = CALL_HISTORY;
-                }
                 break;
             }
             #endif
@@ -5058,9 +5796,11 @@ void ui_updateFSM(bool *sync_rtx)
                 {
                     switch(ui_state.menu_selected)
                     {
+#ifndef CONFIG_CHLIST
                         case M_BANK:
                             state.ui_screen = MENU_BANK;
                             break;
+#endif
                         case M_CHANNEL:
                             state.ui_screen = MENU_CHANNEL;
                             ui_state.channel_mode = 0;
@@ -5088,20 +5828,7 @@ void ui_updateFSM(bool *sync_rtx)
                             state.ui_screen = TETRA_ACTIVITY;
                             break;
 #endif
-#ifdef CONFIG_TETRA_CALLREC
-                        case M_SAVED_CALLS:
-                            #ifdef UI_CALL_HISTORY
-                            // Each mode's calls: FM, DMR, M17, TETRA
-                            ui_state.menu_selected = 0;
-                            state.ui_screen = CALLS_MENU;
-                            #else
-                            // The calls list, heard and saved
-                            ui_state.saved_delete_armed = false;
-                            ui_state.calls_from_menu = true;
-                            state.ui_screen = TETRA_RECENT;
-                            #endif
-                            break;
-#endif
+
                         case M_SETTINGS:
                             state.ui_screen = MENU_SETTINGS;
                             break;
@@ -5166,6 +5893,26 @@ void ui_updateFSM(bool *sync_rtx)
                                               ui_state.menu_selected + 1) != -1)
                             ui_state.menu_selected += 1;
                     }
+                }
+                else if((state.ui_screen == MENU_CHANNEL)
+                        && (ui_state.channel_mode != 0)
+                        && !msg.long_press && input_isNumberPressed(msg))
+                {
+                    // A channel's number, typed: 1 then 2 within 1.5 s is 12
+                    static uint16_t typed;
+                    static long long typedAt;
+                    long long now = getTick();
+                    uint16_t digit = input_getPressedNumber(msg);
+                    uint16_t n = (uint16_t)(typed * 10 + digit);
+                    if((now - typedAt > 1500) || (n == 0) || (n > 255)
+                       || (_ui_channelOfMode(ui_state.channel_mode - 1,
+                                             (uint8_t)(n - 1)) < 0))
+                        n = digit;
+                    typedAt = now;
+                    typed = n;
+                    if((n > 0) && (_ui_channelOfMode(ui_state.channel_mode - 1,
+                                                     (uint8_t)(n - 1)) >= 0))
+                        ui_state.menu_selected = (uint8_t)(n - 1);
                 }
                 else if(msg.keys & KEY_ENTER)
                 {
@@ -5272,7 +6019,8 @@ void ui_updateFSM(bool *sync_rtx)
                 else if(msg.keys & KEY_ENTER)
                 {
 
-                    switch(ui_state.menu_selected)
+                    switch(_ui_settingsItemAt(ui_state.menu_selected,
+                                              state.channel.mode))
                     {
                         case S_DISPLAY:
                             state.ui_screen = SETTINGS_DISPLAY;
@@ -5289,6 +6037,9 @@ void ui_updateFSM(bool *sync_rtx)
 #endif
                         case S_RADIO:
                             state.ui_screen = SETTINGS_RADIO;
+                            break;
+                        case S_REPEATER:
+                            state.ui_screen = SETTINGS_REPEATER;
                             break;
 #ifdef CONFIG_M17
                         case S_M17:
@@ -5307,6 +6058,11 @@ void ui_updateFSM(bool *sync_rtx)
 #ifdef CONFIG_DMR_RX
                         case S_DMR:
                             state.ui_screen = SETTINGS_DMR;
+                            break;
+#endif
+#ifdef CONFIG_NXDN_RX
+                        case S_NXDN:
+                            state.ui_screen = SETTINGS_NXDN;
                             break;
 #endif
                         case S_ACCESSIBILITY:
@@ -5450,10 +6206,11 @@ void ui_updateFSM(bool *sync_rtx)
                             _ui_changeDimTimer(-1);
                             break;
                         case D_DIM_LEVEL:
-                            _ui_changeDimLevel(-5);
+                            _ui_changeDimLevel(-1);
                             break;
                         case D_BATTERY:
-                            state.settings.showBatteryIcon = !state.settings.showBatteryIcon;
+                            state.settings.batteryStyle =
+                                (state.settings.batteryStyle + 3) % 4;
                             break;
                         default:
                             state.ui_screen = SETTINGS_DISPLAY;
@@ -5486,10 +6243,11 @@ void ui_updateFSM(bool *sync_rtx)
                             _ui_changeDimTimer(+1);
                             break;
                         case D_DIM_LEVEL:
-                            _ui_changeDimLevel(+5);
+                            _ui_changeDimLevel(+1);
                             break;
                         case D_BATTERY:
-                            state.settings.showBatteryIcon = !state.settings.showBatteryIcon;
+                            state.settings.batteryStyle =
+                                (state.settings.batteryStyle + 1) % 4;
                             break;
                         default:
                             state.ui_screen = SETTINGS_DISPLAY;
@@ -5553,12 +6311,16 @@ void ui_updateFSM(bool *sync_rtx)
                     _ui_menuBack(MENU_SETTINGS);
                 break;
 #endif
-            // Radio Settings
+            // Radio and Repeater settings
             case SETTINGS_RADIO:
+            case SETTINGS_REPEATER:
+            {
+                uint8_t item = _ui_radioItemAt(state.ui_screen,
+                                               ui_state.menu_selected);
                 // If the entry is selected with enter we are in edit_mode
                 if (ui_state.edit_mode)
                 {
-                    switch(ui_state.menu_selected)
+                    switch(item)
                     {
                         case R_OFFSET:
                             // Handle offset frequency input
@@ -5636,20 +6398,26 @@ void ui_updateFSM(bool *sync_rtx)
                             }
                             break;
                         default:
-                            state.ui_screen = SETTINGS_RADIO;
+                            if(msg.keys & (KEY_UP | KEY_DOWN | KEY_LEFT |
+                                           KEY_RIGHT | KNOB_LEFT | KNOB_RIGHT))
+                            {
+                                int step = (msg.keys & (KEY_UP | KEY_RIGHT |
+                                                        KNOB_RIGHT)) ? 1 : -1;
+                                _ui_changeRadioSetting(item, step);
+                            }
                     }
                     // If ENTER or ESC are pressed, exit edit mode, R_OFFSET is managed separately
-                    if((ui_state.menu_selected != R_OFFSET && msg.keys & KEY_ENTER) || msg.keys & KEY_ESC)
+                    if((item != R_OFFSET && msg.keys & KEY_ENTER) || msg.keys & KEY_ESC)
                         ui_state.edit_mode = false;
                 }
                 else if(msg.keys & KEY_UP || msg.keys & KNOB_LEFT)
-                    _ui_menuUp(settings_radio_num);
+                    _ui_menuUp(_ui_radioRows(state.ui_screen));
                 else if(msg.keys & KEY_DOWN || msg.keys & KNOB_RIGHT)
-                    _ui_menuDown(settings_radio_num);
+                    _ui_menuDown(_ui_radioRows(state.ui_screen));
                 else if(msg.keys & KEY_ENTER) {
                     ui_state.edit_mode = true;
                     // If we are entering R_OFFSET clear temp offset
-                    if (ui_state.menu_selected == R_OFFSET)
+                    if (item == R_OFFSET)
                         ui_state.new_offset = 0;
                     // Reset input position
                     ui_state.input_position = 0;
@@ -5657,6 +6425,7 @@ void ui_updateFSM(bool *sync_rtx)
                 else if(msg.keys & KEY_ESC)
                     _ui_menuBack(MENU_SETTINGS);
                 break;
+            }
 #ifdef CONFIG_M17
             // M17 Settings
             case SETTINGS_M17:
@@ -5757,6 +6526,19 @@ void ui_updateFSM(bool *sync_rtx)
                                 ui_state.edit_mode = !ui_state.edit_mode;
                             else if(msg.keys & KEY_ESC)
                                 ui_state.edit_mode = false;
+                            break;
+#ifdef CONFIG_TETRA_CALLREC
+                        case M17_SAVE_CALLS:
+                            if(msg.keys & KEY_LEFT || msg.keys & KEY_RIGHT ||
+                                (ui_state.edit_mode &&
+                                 (msg.keys & KEY_DOWN || msg.keys & KNOB_LEFT ||
+                                  msg.keys & KEY_UP || msg.keys & KNOB_RIGHT)))
+                                _ui_toggleSaveMode(OPMODE_M17);
+                            else if(msg.keys & KEY_ENTER)
+                                ui_state.edit_mode = !ui_state.edit_mode;
+                            else if(msg.keys & KEY_ESC)
+                                ui_state.edit_mode = false;
+#endif
                     }
                 }
                 else
@@ -6003,6 +6785,28 @@ void ui_updateFSM(bool *sync_rtx)
                     _ui_menuBack(MENU_SETTINGS);
                 break;
 #endif
+#ifdef CONFIG_NXDN_RX
+            // NXDN settings: Enter, then Up / Down change the value
+            case SETTINGS_NXDN:
+                if(ui_state.edit_mode &&
+                   (msg.keys & (KEY_UP | KEY_DOWN | KNOB_LEFT | KNOB_RIGHT |
+                                KEY_LEFT | KEY_RIGHT)))
+                {
+                    int step = (msg.keys & (KEY_UP | KNOB_RIGHT | KEY_RIGHT))
+                             ? 1 : -1;
+                    _ui_changeNxdnSetting(ui_state.menu_selected, step);
+                    *sync_rtx = true;
+                }
+                else if(msg.keys & KEY_UP || msg.keys & KNOB_LEFT)
+                    _ui_menuUp(settings_nxdn_num);
+                else if(msg.keys & KEY_DOWN || msg.keys & KNOB_RIGHT)
+                    _ui_menuDown(settings_nxdn_num);
+                else if(msg.keys & KEY_ENTER)
+                    ui_state.edit_mode = !ui_state.edit_mode;
+                else if(msg.keys & KEY_ESC)
+                    _ui_menuBack(MENU_SETTINGS);
+                break;
+#endif
             case SETTINGS_RESET2DEFAULTS:
                 if(! ui_state.edit_mode){
                     //require a confirmation ENTER, then another
@@ -6202,12 +7006,6 @@ bool ui_updateGUI()
             break;
 #endif
 #ifdef UI_CALL_HISTORY
-        case CALL_HISTORY:
-            _ui_drawCallHistory(&ui_state);
-            break;
-        case CALL_HISTORY_DETAIL:
-            _ui_drawCallHistoryDetail(&ui_state);
-            break;
         case CALLS_MENU:
             _ui_drawCallsMenu(&ui_state);
             break;
@@ -6218,6 +7016,11 @@ bool ui_updateGUI()
             break;
         case SETTINGS_DMR:
             _ui_drawSettingsDmr(&ui_state);
+            break;
+#endif
+#ifdef CONFIG_NXDN_RX
+        case SETTINGS_NXDN:
+            _ui_drawSettingsNxdn(&ui_state);
             break;
 #endif
 #ifdef CONFIG_FAST_COPY
@@ -6327,6 +7130,7 @@ bool ui_updateGUI()
             break;
         // Screen to set frequency offset and step
         case SETTINGS_RADIO:
+        case SETTINGS_REPEATER:
             _ui_drawSettingsRadio(&ui_state);
             break;
         // Low battery screen

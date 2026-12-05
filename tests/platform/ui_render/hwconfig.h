@@ -15,6 +15,7 @@
 #define CONFIG_SCREEN_WIDTH 160
 #define CONFIG_SCREEN_HEIGHT 128
 #define CONFIG_PIX_FMT_RGB565
+#define CONFIG_GFX_DISPLAY_LIST
 #define CONFIG_SCREEN_BRIGHTNESS
 /* Shortcut menu drawn as a grid shaped like the keypad */
 #define CONFIG_UI_MACRO_GRID
@@ -35,6 +36,7 @@
 #define CONFIG_MEMCH
 #define CONFIG_DMR_RX
 #define CONFIG_DMR_TX
+#define CONFIG_NXDN_RX
 #define CONFIG_TETRA_LOG
 #define CONFIG_TETRA_AFC
 #define CONFIG_BAT_LIION

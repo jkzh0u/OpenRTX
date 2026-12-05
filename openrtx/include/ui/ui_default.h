@@ -77,12 +77,15 @@ enum uiScreen
     SETTINGS_DMR,
     CALL_HISTORY,
     CALL_HISTORY_DETAIL,
-    CALLS_MENU
+    CALLS_MENU,
+    SETTINGS_NXDN,
+    SETTINGS_REPEATER
 };
 
-/* The call history (0 on the main screens): what was received, played
- * again from the instant replay (core/replay.h) */
-#if defined(CONFIG_REPLAY) && defined(CONFIG_DMR_RX)
+/* The call history (0 on the main screens): the calls saved on the radio,
+ * a page a mode (protocols/TETRA/TetraCallStore.h) */
+#if defined(CONFIG_REPLAY) && defined(CONFIG_DMR_RX) \
+    && defined(CONFIG_TETRA_CALLREC)
 #define UI_CALL_HISTORY
 #endif
 
@@ -106,7 +109,9 @@ enum SetRxTx
 enum menuItems
 {
     M_SETTINGS = 0,
-    M_BANK,
+#ifndef CONFIG_CHLIST
+    M_BANK,   /* The channel list has no banks */
+#endif
     M_CHANNEL,
     M_CONTACTS,
 #ifdef CONFIG_GPS
@@ -114,9 +119,6 @@ enum menuItems
 #endif
 #ifdef CONFIG_BCAST_FM
     M_BCAST,
-#endif
-#ifdef CONFIG_TETRA_CALLREC
-    M_SAVED_CALLS,
 #endif
 #ifdef CONFIG_TETRA
     M_MESSAGES,
@@ -142,6 +144,7 @@ enum settingsItems
     S_GPS,
 #endif
     S_RADIO,
+    S_REPEATER,
 #ifdef CONFIG_M17
     S_M17,
 #endif
@@ -151,6 +154,9 @@ enum settingsItems
 #endif
 #ifdef CONFIG_DMR_RX
     S_DMR,
+#endif
+#ifdef CONFIG_NXDN_RX
+    S_NXDN,
 #endif
     S_ACCESSIBILITY,
     S_RESET2DEFAULTS,
@@ -217,6 +223,18 @@ enum settingsRadioItems
     R_OFFSET,
     R_DIRECTION,
     R_STEP,
+#ifdef CONFIG_ROGER_BEEP
+    R_TALK_PERMIT,
+    R_ROGER_BEEP,
+#endif
+#ifdef CONFIG_VOX
+    R_VOX,
+    R_VOX_DELAY,
+#endif
+#ifdef CONFIG_SCAN
+    R_SCAN_RESUME,
+    R_SCAN_MODES,
+#endif
 };
 
 enum settingsM17Items
@@ -224,7 +242,10 @@ enum settingsM17Items
     M17_CALLSIGN = 0,
     M17_METATEXT,
     M17_CAN,
-    M17_CAN_RX
+    M17_CAN_RX,
+#ifdef CONFIG_TETRA_CALLREC
+    M17_SAVE_CALLS,
+#endif
 };
 
 #ifdef CONFIG_MEMCH
@@ -246,24 +267,34 @@ enum settingsFMItems
     FM_TONE_MODE,
     FM_TX_TONE,
     FM_RX_TONE,
-#ifdef CONFIG_ROGER_BEEP
-    FM_TALK_PERMIT,
-    FM_ROGER_BEEP,
-#endif
-#ifdef CONFIG_SCAN
-    FM_SCAN_RESUME,
-#endif
-#ifdef CONFIG_VOX
-    FM_VOX,
-    FM_VOX_DELAY,
-#endif
 #ifdef CONFIG_DTMF
     FM_TX_HASH,
 #endif
 #ifdef CONFIG_MEMCH
     FM_MEMORY,
 #endif
+#ifdef CONFIG_TETRA_CALLREC
+    FM_SAVE_CALLS,
+#endif
 };
+
+#ifdef CONFIG_NXDN_RX
+enum settingsNxdnItems
+{
+    NXDN_RAN = 0,
+    NXDN_FOLLOW,
+    NXDN_ENCRYPTED,
+#ifdef CONFIG_NXDN_TX
+    NXDN_TX_RAN,
+    NXDN_TX_TG,
+    NXDN_TX_ID,
+    NXDN_POWER,
+#endif
+#ifdef CONFIG_TETRA_CALLREC
+    NXDN_SAVE_CALLS,
+#endif
+};
+#endif
 
 #ifdef CONFIG_DMR_RX
 enum settingsDmrItems
@@ -275,14 +306,9 @@ enum settingsDmrItems
     DMR_TX_TG,
     DMR_TX_ID,
     DMR_POWER,
-#ifdef CONFIG_ROGER_BEEP
-    DMR_TALK_PERMIT,
-    DMR_ROGER_BEEP,
 #endif
-#ifdef CONFIG_VOX
-    DMR_VOX,
-    DMR_VOX_DELAY,
-#endif
+#ifdef CONFIG_TETRA_CALLREC
+    DMR_SAVE_CALLS,
 #endif
 };
 #endif
@@ -374,9 +400,9 @@ typedef struct ui_state_t
     // Menu > Channels: 0 while the modes are listed, else the mode listed
     // plus 1 (its channels)
     uint8_t channel_mode;
-    // Call history: the transmission shown (1 the last), the mode listed,
-    // and the screen to go back to
-    uint8_t history_index;
+    // Call history: the saved call shown, the mode listed, and the screen
+    // to go back to
+    uint32_t history_seq;
     uint8_t history_mode;
     uint8_t history_back;
 #ifdef CONFIG_MEMCH
@@ -438,6 +464,10 @@ typedef struct ui_state_t
     long long scan_heard;
     uint8_t scan_opens;
     uint16_t scan_count;
+    uint8_t scan_mode;     // Mode it started in: its channels are scanned
+    bool scan_switched;    // The last hop changed the mode: longer settle
+    int16_t scan_from_index; // Where it started: memory channel, or ...
+    channel_t scan_from;     // ... the VFO channel
 #endif
 #ifdef CONFIG_BCAST_FM
     // Broadcast FM screen: digits of a frequency being typed, a number or
@@ -492,8 +522,12 @@ void _ui_drawSelfTest(ui_state_t *ui_state);
 #define UI_CALLS_MAX 48
 
 struct uiCall {
-    uint32_t dst;      /**< Called talkgroup or radio, 0 if unknown */
+    uint8_t mode;      /**< enum opmode */
+    uint32_t dst;      /**< Called talkgroup or radio, 0 if unknown; FM:
+                            the frequency; M17: the callsign's low 32 bits */
     uint32_t src;      /**< Who talked, 0 if unknown */
+    uint16_t dstHi;    /**< M17: the callsigns' high 16 bits */
+    uint16_t srcHi;
     bool group;        /**< Group call */
     bool encrypted;    /**< Encryption was signalled */
     bool voice;        /**< Clear speech was heard */
@@ -503,16 +537,17 @@ struct uiCall {
     uint16_t heard;    /**< Transmissions heard, 0 if not known */
     bool saved;        /**< A recording is kept */
     uint32_t seq;      /**< Its number in the store */
-    uint32_t frames;   /**< Its speech frames, 30 ms each */
+    uint32_t frames;   /**< Its frame slots (callStore_slotUs()) */
     uint16_t year;     /**< Its start, network time; 0 if not known */
     uint16_t day;      /**< Day of the year, 0 for 1 January */
     uint32_t sec;      /**< Seconds since midnight */
 };
 
 /**
- * The calls heard since power on and the calls saved on the radio, as one
- * list, newest first: a saved call heard since power on is the same row as
- * its call. Older saved calls follow, newest first.
+ * The calls of the mode listed (_ui_callListMode()), newest first. TETRA:
+ * the calls heard since power on and the calls saved on the radio, as one
+ * list, a saved call heard since power on the same row as its call, older
+ * saved calls after. The other modes: their saved calls.
  *
  * @param out: the list.
  * @param max: room in it.
@@ -529,6 +564,12 @@ bool _ui_callAt(uint16_t n, struct uiCall *out);
 
 /** @return the number of calls in _ui_callList(). */
 uint16_t _ui_callCount(void);
+
+/** The mode whose calls are listed (enum opmode); TETRA at first. */
+void _ui_callListMode(uint8_t mode);
+
+/** @return the mode whose calls are listed. */
+uint8_t _ui_callListModeGet(void);
 #endif
 
 /**
@@ -562,9 +603,19 @@ extern const char * settings_accessibility_items[];
 extern const char *settings_tetra_items[];
 extern const uint8_t settings_tetra_num;
 #endif
+/**
+ * The Settings menu item on a row: the modes first, the one in use at the
+ * top, then the rest.
+ *
+ * @param row: the row shown.
+ * @param mode: the mode in use.
+ * @return enum settingsItems.
+ */
+uint8_t _ui_settingsItemAt(uint8_t row, uint8_t mode);
 #ifdef CONFIG_DMR_RX
 extern const char *settings_dmr_items[];
 extern const uint8_t settings_dmr_num;
+extern const uint8_t settings_nxdn_num;
 #endif
 extern const char *backup_restore_items[];
 
@@ -632,6 +683,20 @@ extern const uint8_t settings_num;
 extern const uint8_t display_num;
 extern const uint8_t settings_gps_num;
 extern const uint8_t settings_radio_num;
+
+/**
+ * Settings > Radio and Settings > Repeater show the items of
+ * enum settingsRadioItems: Repeater the offset and its direction, Radio the
+ * others.
+ *
+ * @param screen: SETTINGS_RADIO or SETTINGS_REPEATER.
+ * @param row: the row shown.
+ * @return the item, enum settingsRadioItems.
+ */
+uint8_t _ui_radioItemAt(uint8_t screen, uint8_t row);
+
+/** @return the rows of Settings > Radio or Settings > Repeater */
+uint8_t _ui_radioRows(uint8_t screen);
 extern const uint8_t settings_m17_num;
 extern const uint8_t settings_fm_num;
 extern const uint8_t settings_accessibility_num;

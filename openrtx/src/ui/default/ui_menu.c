@@ -18,6 +18,9 @@
 #ifdef CONFIG_DMR_TX
 #include "protocols/DMR/DmrTx.h"
 #endif
+#ifdef CONFIG_NXDN_TX
+#include "protocols/NXDN/NxdnTx.h"
+#endif
 #include "protocols/TETRA/TetraCallRec.h"
 #include "interfaces/audio.h"
 #ifdef CONFIG_MEMCH
@@ -311,7 +314,9 @@ int _ui_getMenuTopEntryName(char *buf, uint8_t max_len, uint8_t index)
 int _ui_getSettingsEntryName(char *buf, uint8_t max_len, uint8_t index)
 {
     if(index >= settings_num) return -1;
-    sniprintf(buf, max_len, "%s", settings_items[index]);
+    sniprintf(buf, max_len, "%s",
+              settings_items[_ui_settingsItemAt(index,
+                                                last_state.channel.mode)]);
     return 0;
 }
 
@@ -352,12 +357,13 @@ int _ui_getDisplayValueName(char *buf, uint8_t max_len, uint8_t index)
                       (pct == 0) ? DIM_LEVEL_DEFAULT : pct);
             return 0;
         }
-        case D_BATTERY:
+        case D_BATTERY: {
+            static const char *const styles[] = { "Icon, %", "Icon", "%",
+                                                  "% in icon" };
             sniprintf(buf, max_len, "%s",
-                     (last_state.settings.showBatteryIcon) ?
-                     currentLanguage->on :
-                     currentLanguage->off);
-	    return 0;
+                      styles[last_state.settings.batteryStyle & 3]);
+            return 0;
+        }
     }
     sniprintf(buf, max_len, "%d", value);
     return 0;
@@ -415,15 +421,64 @@ int _ui_getSettingsGPSValueName(char *buf, uint8_t max_len, uint8_t index)
 
 int _ui_getRadioEntryName(char *buf, uint8_t max_len, uint8_t index)
 {
-    if(index >= settings_radio_num) return -1;
-    sniprintf(buf, max_len, "%s", settings_radio_items[index]);
+    if(index >= _ui_radioRows(last_state.ui_screen)) return -1;
+    sniprintf(buf, max_len, "%s",
+              settings_radio_items[_ui_radioItemAt(last_state.ui_screen,
+                                                   index)]);
     return 0;
 }
 
 int _ui_getRadioValueName(char *buf, uint8_t max_len, uint8_t index)
 {
-    if(index >= settings_radio_num)
+    if(index >= _ui_radioRows(last_state.ui_screen))
         return -1;
+    index = _ui_radioItemAt(last_state.ui_screen, index);
+
+    switch(index)
+    {
+#ifdef CONFIG_ROGER_BEEP
+        case R_TALK_PERMIT:
+            sniprintf(buf, max_len, "%s",
+                      talkPermit_name(last_state.settings.talkPermit));
+            return 0;
+        case R_ROGER_BEEP:
+            sniprintf(buf, max_len, "%s",
+                      rogerBeep_name(last_state.settings.rogerBeep));
+            return 0;
+#endif
+#ifdef CONFIG_VOX
+        case R_VOX:
+            if (last_state.settings.voxLevel == 0)
+                sniprintf(buf, max_len, "%s", currentLanguage->off);
+            else
+                sniprintf(buf, max_len, "%u", last_state.settings.voxLevel);
+            return 0;
+        case R_VOX_DELAY: {
+            uint32_t ms = vox_hangMs(last_state.settings.voxDelay);
+            if (ms % 1000 == 0)
+                sniprintf(buf, max_len, "%lu s", (unsigned long)(ms / 1000));
+            else
+                sniprintf(buf, max_len, "%lu.%lu s", (unsigned long)(ms / 1000),
+                          (unsigned long)(ms % 1000 / 100));
+            return 0;
+        }
+#endif
+#ifdef CONFIG_SCAN
+        case R_SCAN_MODES:
+            sniprintf(buf, max_len, "%s", last_state.settings.scanAllModes ?
+                                          "All modes" : "This mode");
+            return 0;
+        case R_SCAN_RESUME: {
+            static const char *names[] = { "Carrier", "Time", "Stop" };
+            uint8_t r = last_state.settings.scanResume;
+            sniprintf(buf, max_len, "%s",
+                      names[(r < SCAN_RESUME_NUM) ? r : 0]);
+            return 0;
+        }
+#endif
+        default:
+            break;
+    }
 
     // Only returning the sign
     if(index == R_DIRECTION)
@@ -524,6 +579,13 @@ int _ui_getM17ValueName(char *buf, uint8_t max_len, uint8_t index)
                                                            currentLanguage->on :
                                                            currentLanguage->off);
             break;
+#ifdef CONFIG_TETRA_CALLREC
+        case M17_SAVE_CALLS:
+            sniprintf(buf, max_len, "%s",
+                      (last_state.settings.saveModes & (1u << OPMODE_M17)) ?
+                          currentLanguage->on : currentLanguage->off);
+            break;
+#endif
     }
 
     return 0;
@@ -833,7 +895,12 @@ static void _ui_selfTestLine(point_t pos, const char *name, color_t vc,
 {
     gfx_print(pos, layout.menu_font, TEXT_ALIGN_LEFT, color_white, "%s",
               name);
-    gfx_print(pos, layout.menu_font, TEXT_ALIGN_RIGHT, vc, "%s", value);
+    /* Too wide for the row beside the name: the value smaller */
+    fontSize_t vf = layout.menu_font;
+    if (gfx_getTextWidth(vf, name) + gfx_getTextWidth(vf, value) + 6
+        > CONFIG_SCREEN_WIDTH - 2 * layout.horizontal_pad)
+        vf = FONT_SIZE_6PT;
+    gfx_print(pos, vf, TEXT_ALIGN_RIGHT, vc, "%s", value);
 }
 
 /** Lines that fit below the title */
@@ -1069,22 +1136,17 @@ int _ui_getFMValueName(char* buf, uint8_t max_len, uint8_t index)
                                                ch->fm.rxToneEn, false));
             break;
 
-#ifdef CONFIG_ROGER_BEEP
-        case FM_TALK_PERMIT:
-            sniprintf(buf, max_len, "%s",
-                      talkPermit_name(last_state.settings.talkPermit));
-            break;
-
-        case FM_ROGER_BEEP:
-            sniprintf(buf, max_len, "%s",
-                      rogerBeep_name(last_state.settings.rogerBeep));
-            break;
-#endif
-
 #ifdef CONFIG_DTMF
         case FM_TX_HASH:
             sniprintf(buf, max_len, "%s",
                       last_state.settings.txHash1750 ? "1750 Hz" : "DTMF #");
+            break;
+#endif
+#ifdef CONFIG_TETRA_CALLREC
+        case FM_SAVE_CALLS:
+            sniprintf(buf, max_len, "%s",
+                      (last_state.settings.saveModes & (1u << OPMODE_FM)) ?
+                          currentLanguage->on : currentLanguage->off);
             break;
 #endif
 
@@ -1092,35 +1154,6 @@ int _ui_getFMValueName(char* buf, uint8_t max_len, uint8_t index)
         case FM_MEMORY:
             sniprintf(buf, max_len, "%u saved", memch_count());
             break;
-#endif
-
-#ifdef CONFIG_VOX
-        case FM_VOX:
-            if (last_state.settings.voxLevel == 0)
-                sniprintf(buf, max_len, "%s", currentLanguage->off);
-            else
-                sniprintf(buf, max_len, "%u", last_state.settings.voxLevel);
-            break;
-
-        case FM_VOX_DELAY: {
-            uint32_t ms = vox_hangMs(last_state.settings.voxDelay);
-            if (ms % 1000 == 0)
-                sniprintf(buf, max_len, "%lu s", (unsigned long)(ms / 1000));
-            else
-                sniprintf(buf, max_len, "%lu.%lu s", (unsigned long)(ms / 1000),
-                          (unsigned long)(ms % 1000 / 100));
-            break;
-        }
-#endif
-
-#ifdef CONFIG_SCAN
-        case FM_SCAN_RESUME: {
-            static const char *names[] = { "Carrier", "Time", "Stop" };
-            uint8_t r = last_state.settings.scanResume;
-            sniprintf(buf, max_len, "%s",
-                      names[(r < SCAN_RESUME_NUM) ? r : 0]);
-            break;
-        }
 #endif
 
         case FM_TX_TONE:
@@ -1360,6 +1393,13 @@ int _ui_getDmrValueName(char *buf, uint8_t max_len, uint8_t index)
                 sniprintf(buf, max_len, "%u",
                           last_state.settings.dmrColourCode - 1);
             break;
+#ifdef CONFIG_TETRA_CALLREC
+        case DMR_SAVE_CALLS:
+            sniprintf(buf, max_len, "%s",
+                      (last_state.settings.saveModes & (1u << OPMODE_DMR)) ?
+                          currentLanguage->on : currentLanguage->off);
+            break;
+#endif
 #ifdef CONFIG_DMR_TX
         case DMR_TX_CC:
             sniprintf(buf, max_len, "%u",
@@ -1382,33 +1422,6 @@ int _ui_getDmrValueName(char *buf, uint8_t max_len, uint8_t index)
                           (unsigned long)(p % 1000 / 100));
             break;
         }
-#ifdef CONFIG_ROGER_BEEP
-        case DMR_TALK_PERMIT:
-            sniprintf(buf, max_len, "%s",
-                      talkPermit_name(last_state.settings.dmrTalkPermit));
-            break;
-        case DMR_ROGER_BEEP:
-            sniprintf(buf, max_len, "%s",
-                      rogerBeep_name(last_state.settings.dmrRogerBeep));
-            break;
-#endif
-#ifdef CONFIG_VOX
-        case DMR_VOX:
-            if (last_state.settings.dmrVoxLevel == 0)
-                sniprintf(buf, max_len, "%s", currentLanguage->off);
-            else
-                sniprintf(buf, max_len, "%u", last_state.settings.dmrVoxLevel);
-            break;
-        case DMR_VOX_DELAY: {
-            uint32_t ms = vox_hangMs(last_state.settings.dmrVoxDelay);
-            if (ms % 1000 == 0)
-                sniprintf(buf, max_len, "%lu s", (unsigned long)(ms / 1000));
-            else
-                sniprintf(buf, max_len, "%lu.%lu s", (unsigned long)(ms / 1000),
-                          (unsigned long)(ms % 1000 / 100));
-            break;
-        }
-#endif
 #endif
     }
     return 0;
@@ -1435,8 +1448,13 @@ int _ui_getInfoValueName(char *buf, uint8_t max_len, uint8_t index)
     if(index >= info_num) return -1;
     switch(index)
     {
-        case 0: // Git Version
-            sniprintf(buf, max_len, "%s", GIT_VERSION);
+        case 0: // Git Version, without the "super62-" of the tags
+        {
+            const char *v = GIT_VERSION;
+            if(strncmp(v, "super62-", 8) == 0)
+                v += 8;
+            sniprintf(buf, max_len, "%s", v);
+        }
             break;
         case 1: // Battery voltage
         {
@@ -1519,8 +1537,16 @@ int _ui_getChannelName(char *buf, uint8_t max_len, uint8_t index)
  * channels of the one picked. Analog is FM.
  */
 static const uint8_t channelModes[] = { OPMODE_FM, OPMODE_DMR, OPMODE_M17,
-                                        OPMODE_TETRA };
-static const char *channelModeNames[] = { "Analog", "DMR", "M17", "TETRA" };
+                                        OPMODE_TETRA,
+#ifdef CONFIG_NXDN_RX
+                                        OPMODE_NXDN,
+#endif
+                                      };
+static const char *channelModeNames[] = { "Analog", "DMR", "M17", "TETRA",
+#ifdef CONFIG_NXDN_RX
+                                          "NXDN",
+#endif
+                                        };
 #define CHANNEL_MODES (sizeof(channelModes) / sizeof(channelModes[0]))
 /* Channels looked at, at most: the list, then the saved FM channels */
 #define CHANNELS_MAX 4096
@@ -1595,7 +1621,12 @@ static int _ui_getChannelOfModeName(char *buf, uint8_t max_len, uint8_t index)
     int i = _ui_channelOfMode(listedMode, index);
     if (i < 0)
         return -1;
-    return _ui_getChannelName(buf, max_len, (uint8_t)i);
+    /* With the number memory mode shows for it: its place in the mode */
+    channel_t ch;
+    if (cps_readChannel(&ch, i) == -1)
+        return -1;
+    sniprintf(buf, max_len, "%u  %s", (unsigned)index + 1, ch.name);
+    return 0;
 }
 
 int _ui_getContactName(char *buf, uint8_t max_len, uint8_t index)
@@ -1660,8 +1691,25 @@ void _ui_drawMenuChannel(ui_state_t* ui_state)
 extern int _ui_historyCount(uint8_t mode);
 
 /* Menu > Saved calls: each mode's calls; TETRA's are the calls list */
-const uint8_t callsMenuModes[] = { OPMODE_FM, OPMODE_DMR, OPMODE_M17 };
-static const char *callsMenuNames[] = { "FM", "DMR", "M17" };
+/* As historyModes in ui.c, in the order of the modes */
+const uint8_t callsMenuModes[] = { OPMODE_FM, OPMODE_M17,
+#ifdef CONFIG_TETRA
+                                   OPMODE_TETRA,
+#endif
+                                   OPMODE_DMR,
+#ifdef CONFIG_NXDN_RX
+                                   OPMODE_NXDN,
+#endif
+                                 };
+static const char *callsMenuNames[] = { "FM", "M17",
+#ifdef CONFIG_TETRA
+                                        "TETRA",
+#endif
+                                        "DMR",
+#ifdef CONFIG_NXDN_RX
+                                        "NXDN",
+#endif
+                                      };
 #define CALLS_MENU_MODES (sizeof(callsMenuModes) / sizeof(callsMenuModes[0]))
 
 int _ui_getCallsMenuEntry(char *buf, uint8_t max_len, uint8_t index)
@@ -1671,12 +1719,6 @@ int _ui_getCallsMenuEntry(char *buf, uint8_t max_len, uint8_t index)
                   _ui_historyCount(callsMenuModes[index]));
         return 0;
     }
-#ifdef CONFIG_TETRA_CALLREC
-    if (index == CALLS_MENU_MODES) {
-        sniprintf(buf, max_len, "TETRA calls");
-        return 0;
-    }
-#endif
     return -1;
 }
 
@@ -2124,6 +2166,79 @@ void _ui_drawSettingsDmr(ui_state_t* ui_state)
 }
 #endif
 
+#ifdef CONFIG_NXDN_RX
+extern const char *settings_nxdn_items[];
+
+static int _ui_getNxdnEntryName(char *buf, uint8_t max_len, uint8_t index)
+{
+    if(index >= settings_nxdn_num) return -1;
+    sniprintf(buf, max_len, "%s", settings_nxdn_items[index]);
+    return 0;
+}
+
+static int _ui_getNxdnValueName(char *buf, uint8_t max_len, uint8_t index)
+{
+    if(index >= settings_nxdn_num) return -1;
+    switch(index)
+    {
+        case NXDN_RAN:
+            if(last_state.settings.nxdnRan == 0)
+                sniprintf(buf, max_len, "Any");
+            else
+                sniprintf(buf, max_len, "%u", last_state.settings.nxdnRan - 1);
+            break;
+        case NXDN_FOLLOW:
+            sniprintf(buf, max_len, "%s", last_state.settings.nxdnNoFollow ?
+                          currentLanguage->off : currentLanguage->on);
+            break;
+        case NXDN_ENCRYPTED:
+            sniprintf(buf, max_len, "%s",
+                      last_state.settings.nxdnHideEnc ? "Hide" : "Show");
+            break;
+#ifdef CONFIG_NXDN_TX
+        case NXDN_TX_RAN:
+            sniprintf(buf, max_len, "%u",
+                      nxdnTx_ran(last_state.settings.nxdnTxRan));
+            break;
+        case NXDN_TX_TG:
+            sniprintf(buf, max_len, "%u",
+                      nxdnTx_talkgroup(last_state.settings.nxdnTxTg));
+            break;
+        case NXDN_TX_ID:
+            sniprintf(buf, max_len, "%u",
+                      nxdnTx_unitId(last_state.settings.nxdnTxId));
+            break;
+        case NXDN_POWER: {
+            uint32_t p = last_state.channel.power;
+            if (p % 1000 == 0)
+                sniprintf(buf, max_len, "%lu W", (unsigned long)(p / 1000));
+            else
+                sniprintf(buf, max_len, "%lu.%lu W", (unsigned long)(p / 1000),
+                          (unsigned long)(p % 1000 / 100));
+            break;
+        }
+#endif
+#ifdef CONFIG_TETRA_CALLREC
+        case NXDN_SAVE_CALLS:
+            sniprintf(buf, max_len, "%s",
+                      (last_state.settings.saveModes & (1u << OPMODE_NXDN)) ?
+                          currentLanguage->on : currentLanguage->off);
+            break;
+#endif
+    }
+    return 0;
+}
+
+void _ui_drawSettingsNxdn(ui_state_t* ui_state)
+{
+    gfx_clearScreen();
+    gfx_print(layout.top_pos, layout.top_font, TEXT_ALIGN_CENTER,
+              color_white, "NXDN");
+    _ui_drawMenuListValue(ui_state, ui_state->menu_selected,
+                          _ui_getNxdnEntryName, _ui_getNxdnValueName);
+}
+#endif
+
 void _ui_drawSettingsReset2Defaults(ui_state_t* ui_state)
 {
     (void) ui_state;
@@ -2157,12 +2272,17 @@ void _ui_drawSettingsRadio(ui_state_t* ui_state)
 {
     gfx_clearScreen();
 
-    // Print "Radio Settings" on top bar
-    gfx_print(layout.top_pos, layout.top_font, TEXT_ALIGN_CENTER,
-              color_white, currentLanguage->radioSettings);
+    // "Radio Settings", or "Repeater", on the top bar
+    bool repeater = (last_state.ui_screen == SETTINGS_REPEATER);
+    if (repeater)
+        gfx_print(layout.top_pos, layout.top_font, TEXT_ALIGN_CENTER,
+                  color_white, "Repeater");
+    else
+        gfx_print(layout.top_pos, layout.top_font, TEXT_ALIGN_CENTER,
+                  color_white, currentLanguage->radioSettings);
 
     // Handle the special case where a frequency is being input
-    if ((ui_state->menu_selected == R_OFFSET) && (ui_state->edit_mode))
+    if (repeater && (ui_state->menu_selected == 0) && (ui_state->edit_mode))
     {
         char buf[17] = { 0 };
         uint16_t rect_width = CONFIG_SCREEN_WIDTH - (layout.horizontal_pad * 2);
@@ -2232,7 +2352,7 @@ void _ui_drawMacroTop()
 /*
  * Shortcut menu laid out like the keypad: a 3 x 4 grid with, in each box,
  * the key, what it does and the current value. Keys that do nothing in the
- * current mode are dimmed. Pairs of keys (tone down / up, brightness down /
+ * current mode are left out, their box empty. Pairs of keys (tone down / up, brightness down /
  * up) share one box, their keys at either end. Up / Down change the
  * squelch while the menu is open.
  */
@@ -2242,7 +2362,6 @@ void _ui_drawMacroTop()
 
 static const color_t macro_line  = {45, 45, 45, 255};
 static const color_t macro_label = {150, 150, 150, 255};
-static const color_t macro_dim   = {80, 80, 80, 255};
 
 typedef struct
 {
@@ -2290,6 +2409,10 @@ static void _ui_drawMacroCell(const ui_state_t *ui_state, const macroCell_t *c)
         gfx_drawLine(a, b, macro_line);
     }
 
+    // Nothing to do in this mode: an empty box, not a greyed out one
+    if(!c->active)
+        return;
+
 #if defined(CONFIG_UI_NO_KEYBOARD)
     if((c->selected >= 0) && (c->selected == ui_state->macro_menu_selected))
     {
@@ -2304,8 +2427,8 @@ static void _ui_drawMacroCell(const ui_state_t *ui_state, const macroCell_t *c)
     const fontSize_t large = FONT_SIZE_8PT;
     int16_t labelY = (int16_t) (y + pad + gfx_getFontHeight(small));
     int16_t valueY = (int16_t) (y + h - pad - 2);
-    color_t keyColor   = c->active ? yellow_fab413 : macro_dim;
-    color_t labelColor = c->active ? macro_label : macro_dim;
+    color_t keyColor   = yellow_fab413;
+    color_t labelColor = macro_label;
 
     uint16_t labelLeft  = x + pad;
     uint16_t labelRight = x + w - pad;
@@ -2331,7 +2454,7 @@ static void _ui_drawMacroCell(const ui_state_t *ui_state, const macroCell_t *c)
     point_t lp = {(int16_t) lx, labelY};
     gfx_print(lp, small, TEXT_ALIGN_LEFT, labelColor, "%s", c->label);
 
-    if(c->active && (c->value != NULL))
+    if(c->value != NULL)
     {
         uint16_t vw = gfx_getTextWidth(large, c->value);
         uint16_t vx = x + ((w > vw) ? (w - vw) / 2 : 0);
@@ -2346,11 +2469,18 @@ static bool _ui_drawMacroGrid(ui_state_t *ui_state)
     // whether the side key is held or latched
     const channel_t *ch = &last_state.channel;
     bool fm = (ch->mode == OPMODE_FM);
-    bool tx = true;
-#ifdef CONFIG_TETRA
-    // T mode is receive only
-    tx = (ch->mode != OPMODE_TETRA);
+    // Power for the modes that transmit: T and NXDN only receive, DMR
+    // transmits in its own build
+    bool tx = fm;
+#ifdef CONFIG_M17
+    tx = tx || (ch->mode == OPMODE_M17);
 #endif
+#ifdef CONFIG_DMR_TX
+    tx = tx || (ch->mode == OPMODE_DMR);
+#endif
+    // 4: the width in FM, the timeslot shown in DMR
+    bool dmr = (ch->mode == OPMODE_DMR);
+    const char *key4 = "width";
 
     char tone[12]  = "";
     char width[8]  = "";
@@ -2363,6 +2493,17 @@ static bool _ui_drawMacroGrid(ui_state_t *ui_state)
     sniprintf(tone, sizeof(tone), "%u.%u", t / 10, t % 10);
     sniprintf(width, sizeof(width), "%s",
               (ch->bandwidth == BW_25) ? "25k" : "12.5k");
+#ifdef CONFIG_DMR_RX
+    if(dmr)
+    {
+        static const char *const slots[] = { "both", "TS1", "TS2" };
+        key4 = "slot";
+        sniprintf(width, sizeof(width), "%s",
+                  slots[last_state.settings.dmrSlotFilter % 3]);
+    }
+#else
+    dmr = false;
+#endif
     sniprintf(sql, sizeof(sql), "%u", last_state.settings.sqlLevel);
 
     if(ch->power > 0)
@@ -2379,6 +2520,9 @@ static bool _ui_drawMacroGrid(ui_state_t *ui_state)
     {
         case OPMODE_FM:    mode = "FM";    break;
         case OPMODE_DMR:   mode = "DMR";   break;
+#ifdef CONFIG_NXDN_RX
+        case OPMODE_NXDN:  mode = "NXDN";  break;
+#endif
 #ifdef CONFIG_M17
         case OPMODE_M17:   mode = "M17";   break;
 #endif
@@ -2400,7 +2544,7 @@ static bool _ui_drawMacroGrid(ui_state_t *ui_state)
          _ui_getToneEnabledString(ch->fm.txToneEn, ch->fm.rxToneEn, false),
          fm, 0},
         {1, 0, 2, "2-", "+3", "tone", tone, fm, 1},
-        {0, 1, 1, "4", NULL, "width", width, fm, 3},
+        {0, 1, 1, "4", NULL, key4, width, fm || dmr, 3},
         {1, 1, 1, "5", NULL, "mode", mode, true, 4},
         {2, 1, 1, "6", NULL, "power", power, tx, 5},
         {0, 2, 2, "7-", "+8", "light", light, hasLight, 6},
@@ -2548,6 +2692,11 @@ bool _ui_drawMacroMenu(ui_state_t* ui_state)
         case OPMODE_DMR:
             gfx_print(pos_2, layout.top_font, TEXT_ALIGN_CENTER, color_white, "          DMR");
             break;
+#ifdef CONFIG_NXDN_RX
+        case OPMODE_NXDN:
+            gfx_print(pos_2, layout.top_font, TEXT_ALIGN_CENTER, color_white, "         NXDN");
+            break;
+#endif
 #ifdef CONFIG_M17
         case OPMODE_M17:
             gfx_print(pos_2, layout.top_font, TEXT_ALIGN_CENTER, color_white, "          M17");

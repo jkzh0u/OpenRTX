@@ -43,6 +43,7 @@
 #include "protocols/TETRA/TetraIds.h"
 #include "protocols/TETRA/TetraStatus.h"
 #include "protocols/DMR/DmrStatus.h"
+#include "protocols/NXDN/NxdnStatus.h"
 #include "core/settings.h"
 #include "core/fast_copy.h"
 #include "core/spectrum.h"
@@ -348,7 +349,7 @@ uint16_t callStore_count(void)
 
 bool callStore_info(uint16_t n, struct callStoreInfo *out)
 {
-    static const struct callStoreInfo calls[3] = {
+    static const struct callStoreInfo calls[] = {
         { 54,
           101011,
           { 6053, 6120 },
@@ -368,8 +369,46 @@ bool callStore_info(uint16_t n, struct callStoreInfo *out)
           59345,
           CALLSTORE_GROUP | CALLSTORE_LOCAL_TIME },
         { 52, 101011, { 6053 }, 2410, 28, 0, 0, 0, CALLSTORE_GROUP },
+        /* The other modes', for the call history: DMR, FM, M17 */
+        { 51,
+          3020,
+          { 3021234 },
+          150,
+          0,
+          2026,
+          322,
+          59000,
+          CALLSTORE_GROUP | CALLSTORE_LOCAL_TIME
+              | (OPMODE_DMR << CALLSTORE_MODE_SHIFT) },
+        { 50,
+          462562500,
+          { 0 },
+          275,
+          0,
+          2026,
+          322,
+          58800,
+          CALLSTORE_LOCAL_TIME | (OPMODE_FM << CALLSTORE_MODE_SHIFT) },
+        { 49,
+          0,
+          { 2727984062u, 0 },
+          90,
+          0,
+          0,
+          0,
+          0,
+          OPMODE_M17 << CALLSTORE_MODE_SHIFT },
+        { 48,
+          146520000,
+          { 0 },
+          100,
+          0,
+          0,
+          0,
+          0,
+          OPMODE_FM << CALLSTORE_MODE_SHIFT },
     };
-    if (n >= savedCount || n >= 3)
+    if (n >= savedCount || n >= sizeof(calls) / sizeof(calls[0]))
         return false;
     *out = calls[n];
     return true;
@@ -438,6 +477,26 @@ bool replay_info(uint8_t index, struct replayInfo *out)
             out->tag.hz = 146520000;
             out->start = now - 600000;
             out->seconds = 4;
+            break;
+        case 4:
+            out->tag.mode = OPMODE_TETRA;
+            out->tag.hz = 423762500;
+            strcpy(out->tag.channel, "Downtown");
+            out->tag.ids = true;
+            out->tag.group = true;
+            out->tag.src = 2001;
+            out->tag.dst = 1001;
+            out->start = now - 200000;
+            out->seconds = 9;
+            break;
+        case 5:
+            out->tag.mode = OPMODE_TETRA;
+            out->tag.hz = 423762500;
+            out->tag.ids = true;
+            out->tag.group = true;
+            out->tag.dst = 9999;
+            out->start = now - 400000;
+            out->seconds = 3;
             break;
         default:
             return false;
@@ -683,6 +742,38 @@ static uint16_t chEntry;
 /* First line shown of a scrolling screen */
 static uint8_t scroll;
 
+#ifdef CONFIG_GFX_DISPLAY_LIST
+/* Next to the picture: the frame's drawing list and its pixels (.dl, .raw;
+ * a .dl of one 0xff byte when it couldn't be told as a list) */
+static void dumpList(void)
+{
+    static uint8_t buf[GFX_DL_MAX];
+    char path[sizeof(outPath) + 8];
+    uint32_t seq;
+    int n = gfx_displayList(buf, sizeof(buf), &seq);
+    snprintf(path, sizeof(path), "%.*s.dl", (int)(strlen(outPath) - 4),
+             outPath);
+    FILE *f = fopen(path, "wb");
+    if (f != NULL) {
+        if (n >= 0)
+            fwrite(buf, 1, (size_t)n, f);
+        else
+            fputc(0xff, f);
+        fclose(f);
+    }
+    snprintf(path, sizeof(path), "%.*s.raw", (int)(strlen(outPath) - 4),
+             outPath);
+    f = fopen(path, "wb");
+    if (f != NULL) {
+        fwrite(gfx_framebufferRgb565(), 2,
+               CONFIG_SCREEN_WIDTH * CONFIG_SCREEN_HEIGHT, f);
+        fclose(f);
+    }
+}
+#else
+#define dumpList() ((void)0)
+#endif
+
 static void draw(const char *name, enum screen screen)
 {
     static ui_state_t ui;
@@ -735,11 +826,14 @@ static void draw(const char *name, enum screen screen)
     if (replay.playing)
         _ui_drawReplay();
     gfx_render();
+    dumpList();
     printf("%s\n", outPath);
 }
 
 static void scene(const char *name, bool memoryMode)
 {
+    /* Memory mode's number: its place in the list here, as an example */
+    last_state.channel_number = last_state.channel_index + 1;
     draw(name, memoryMode ? SCREEN_MEM : SCREEN_VFO);
 }
 
@@ -1011,15 +1105,20 @@ static void fmScenes(void)
     last_state.step_index = 4; /* 12.5 kHz, as at first start */
     last_state.rssi = -127;
     scene("fm-1-idle", false);
-    /* The battery icon of the top bar, full, half and low */
-    last_state.settings.showBatteryIcon = true;
+    /* The battery of the top bar in each style, full, half and low; the
+     * signal bars off */
+    last_state.settings.batteryStyle = BATTERY_PERCENT_IN_ICON;
     scene("battery-1-80", false);
     last_state.charge = 35;
     scene("battery-2-35", false);
     last_state.charge = 8;
     scene("battery-3-8", false);
     last_state.charge = 80;
-    last_state.settings.showBatteryIcon = false;
+    last_state.settings.batteryStyle = BATTERY_ICON;
+    scene("battery-4-icon", false);
+    last_state.settings.batteryStyle = BATTERY_PERCENT;
+    scene("battery-5-percent", false);
+    last_state.settings.batteryStyle = BATTERY_ICON_PERCENT;
     scene("fm-1b-idle-memory", true);
     /* Typing a frequency: 4 6 2 6 of 462.6625 */
     inputDigits = 4;
@@ -1165,6 +1264,99 @@ static void fmScenes(void)
     last_state.rssi = -85;
 }
 
+static void nxdnCallEvent(enum nxdnCallWhat what, uint16_t dst, uint16_t src,
+                          uint8_t cipher, bool late, long long at)
+{
+    struct nxdnEvent ev;
+    memset(&ev, 0, sizeof(ev));
+    ev.type = NXDN_EV_CALL;
+    ev.u.call.what = what;
+    ev.u.call.call.ids = (dst != 0);
+    ev.u.call.call.group = true;
+    ev.u.call.call.dst = dst;
+    ev.u.call.call.src = src;
+    ev.u.call.call.cipher = cipher;
+    ev.u.call.call.ranKnown = true;
+    ev.u.call.call.ran = 0;
+    ev.u.call.call.lateEntry = late;
+    nxdnStatus_onEvent(&ev, at);
+}
+
+/** NXDN: listening, a carrier, a call, encrypted, after the calls */
+static void nxdnScenes(void)
+{
+    channel_t saved = last_state.channel;
+    char savedName[sizeof(last_state.channel.name)];
+    struct nxdnEvent ev;
+    struct nxdnLink link;
+
+    strcpy(savedName, last_state.channel.name);
+    last_state.channel.mode = OPMODE_NXDN;
+    last_state.channel.rx_frequency = 161437500;
+    last_state.channel.tx_frequency = 161437500;
+    strcpy(last_state.channel.name, "GO14 LSW RTC");
+    last_state.channel_index = 89;
+
+    nxdnStatus_reset(161437500);
+    last_state.rssi = -127;
+    scene("nxdn-1-listening", false);
+
+    memset(&ev, 0, sizeof(ev));
+    ev.type = NXDN_EV_LOCK;
+    ev.u.lock.locked = true;
+    nxdnStatus_onEvent(&ev, now - 20000);
+    memset(&link, 0, sizeof(link));
+    link.error = 0.07f;
+    link.goodFrames = 400;
+    link.ranKnown = true;
+    nxdnStatus_setLink(&link);
+    last_state.rssi = -92;
+    scene("nxdn-2-carrier-memory", true);
+
+    nxdnCallEvent(NXDN_CALL_START, 240, 31415, NXDN_CIPHER_NONE, false,
+                  now - 7000);
+    scene("nxdn-3-call", true);
+    scene("nxdn-3b-call-vfo", false);
+    nxdnCallEvent(NXDN_CALL_END, 240, 31415, NXDN_CIPHER_NONE, false,
+                  now - 6000);
+
+    nxdnCallEvent(NXDN_CALL_START, 242, 2001, NXDN_CIPHER_AES, true,
+                  now - 2000);
+    scene("nxdn-4-encrypted", true);
+    nxdnCallEvent(NXDN_CALL_END, 242, 2001, NXDN_CIPHER_AES, true, now - 45000);
+
+    memset(&ev, 0, sizeof(ev));
+    ev.type = NXDN_EV_LOCK;
+    ev.u.lock.locked = false;
+    nxdnStatus_onEvent(&ev, now - 40000);
+    scene("nxdn-5-last-heard", true);
+
+    /* Trunked: on OnQ's control channel, then a call followed from it */
+    last_state.channel.rx_frequency = 422200000;
+    last_state.channel.tx_frequency = 422200000;
+    strcpy(last_state.channel.name, "OnQ CNT CC1");
+    nxdnStatus_reset(422200000);
+    memset(&ev, 0, sizeof(ev));
+    ev.type = NXDN_EV_LOCK;
+    ev.u.lock.locked = true;
+    nxdnStatus_onEvent(&ev, now - 5000);
+    link.ran = 1;
+    nxdnStatus_setLink(&link);
+    nxdnStatus_setTrunk(true, 422200000, 0, 0x0102CA);
+    scene("nxdn-6-control", true);
+
+    nxdnStatus_setTrunk(false, 422237500, 422237500, 0x0102CA);
+    nxdnCallEvent(NXDN_CALL_START, 299, 1234, NXDN_CIPHER_NONE, false,
+                  now - 3000);
+    scene("nxdn-7-followed", true);
+    nxdnCallEvent(NXDN_CALL_END, 299, 1234, NXDN_CIPHER_NONE, false,
+                  now - 1000);
+
+    last_state.channel = saved;
+    strcpy(last_state.channel.name, savedName);
+    last_state.rssi = -85;
+}
+
 /** A DMR receiver event at a time */
 static void dmrEvent(const struct dmrEvent *ev, long long at)
 {
@@ -1276,36 +1468,79 @@ static void menu(const char *name, menuDraw fn, uint8_t selected)
     ui.menu_selected = selected;
     fn(&ui);
     gfx_render();
+    dumpList();
     printf("%s\n", outPath);
 }
 
-/** The call history, three kept, the second one picked */
+/* The call history's pages, as historyModes in ui.c */
+uint8_t _ui_historyNeighbour(uint8_t mode, int dir)
+{
+    static const uint8_t modes[] = { OPMODE_FM, OPMODE_M17, OPMODE_TETRA,
+                                     OPMODE_DMR, OPMODE_NXDN };
+    const int n = sizeof(modes) / sizeof(modes[0]);
+    int m = 0;
+    while (m < n && modes[m] != mode)
+        m++;
+    if (m == n)
+        return modes[0];
+    return modes[(m + n + dir) % n];
+}
+
+/** The calls pages, as TETRA's: FM's, two saved */
 static void historyList(ui_state_t *ui_state)
 {
-    replay.count = 3;
-    replay.playing = false;
-    ui_state->history_mode = OPMODE_FM;
-    _ui_drawCallHistory(ui_state);
+    savedCount = 7;
+    savedPlaying = false;
+    _ui_callListMode(OPMODE_FM);
+    _ui_drawTetraRecent(ui_state);
+}
+
+/** TETRA's, one playing, with the * and # pages in the title */
+static void historyTetra(ui_state_t *ui_state)
+{
+    savedCount = 7;
+    savedPlaying = false;
+    _ui_callListMode(OPMODE_TETRA);
+    _ui_drawTetraRecent(ui_state);
+}
+
+/** M17's: a call in detail */
+static void historyM17(ui_state_t *ui_state)
+{
+    savedCount = 7;
+    _ui_callListMode(OPMODE_M17);
+    _ui_drawTetraRecentDetail(ui_state);
+}
+
+/** DMR's: the call in detail, deleting it */
+static void historyDmrDelete(ui_state_t *ui_state)
+{
+    savedCount = 7;
+    _ui_callListMode(OPMODE_DMR);
+    ui_state->saved_delete_armed = true;
+    _ui_drawTetraRecentDetail(ui_state);
+}
+
+/** No mode saving calls */
+static void historyNone(ui_state_t *ui_state)
+{
+    _ui_callListMode(OPMODE_NONE);
+    _ui_drawTetraRecent(ui_state);
+}
+
+/** FM's: a call in detail */
+static void historyFmDetail(ui_state_t *ui_state)
+{
+    savedCount = 7;
+    _ui_callListMode(OPMODE_FM);
+    _ui_drawTetraRecentDetail(ui_state);
 }
 
 /** Menu > Saved calls */
 static void callsMenu(ui_state_t *ui_state)
 {
-    replay.count = 3;
+    savedCount = 7;
     _ui_drawCallsMenu(ui_state);
-}
-
-/** One of them, the DMR call, playing */
-static void historyDetail(ui_state_t *ui_state)
-{
-    replay.count = 3;
-    replay.playing = true;
-    replay.index = 1;
-    replay.played = 2;
-    ui_state->history_index = 1;
-    ui_state->history_mode = OPMODE_DMR;
-    _ui_drawCallHistoryDetail(ui_state);
-    replay.playing = false;
 }
 
 /** Menu > Channels, a mode picked: its channels */
@@ -1447,8 +1682,13 @@ static void menuScenes(void)
 
     menu("menu-01-top", _ui_drawMenuTop, 0);
     menu("menu-01b-channels", _ui_drawMenuChannel, 0);
-    menu("history-1-list", historyList, 0);
-    menu("history-2-detail", historyDetail, 0);
+    menu("history-1-fm", historyList, 0);
+    menu("history-2-fm-detail", historyFmDetail, 0);
+    menu("history-4-tetra", historyTetra, 0);
+    menu("history-5-m17-detail", historyM17, 0);
+    menu("history-6-dmr-delete", historyDmrDelete, 0);
+    menu("history-7-none", historyNone, 0);
+    _ui_callListMode(OPMODE_TETRA);
     menu("history-3-saved-calls", callsMenu, 0);
     menu("menu-01c-channels-analog", channelsOfFm, 0);
     menu("menu-02-top-field-test", _ui_drawMenuTop, M_FIELD_TEST);
@@ -1619,6 +1859,7 @@ int main(int argc, char *argv[])
     fmScenes();
     m17Scenes();
     dmrScenes();
+    nxdnScenes();
     menuScenes();
     if (tetraIds_filterCount() > 1)
         filterScenes();

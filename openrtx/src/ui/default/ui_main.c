@@ -15,6 +15,7 @@
 #include "ui/ui_strings.h"
 #include "core/utils.h"
 #include "ui/utils.h"
+#include "rtx/rtx.h"
 #ifdef CONFIG_TETRA
 #include "protocols/TETRA/TetraIds.h"
 #include "protocols/TETRA/TetraRoam.h"
@@ -22,6 +23,12 @@
 #include "protocols/TETRA/TetraStatus.h"
 #include "protocols/TETRA/TetraCallRec.h"
 #include "protocols/TETRA/TetraSpeech.h"
+#ifdef CONFIG_TETRA_CALLREC
+#include "protocols/TETRA/TetraCallStore.h"
+#endif
+#ifdef CONFIG_CHLIST
+#include "core/chlist.h"
+#endif
 
 /* An SDS text stays on the main screen this long */
 #define TETRA_SDS_SHOW_MS 30000
@@ -231,30 +238,36 @@ static void _ui_tetraFit(char *out, size_t len, fontSize_t font,
     }
 }
 
+/* Room left on the top bar between its left part (status, lock) and its
+ * right part (signal, battery), set by _ui_drawMainTop() */
+static uint16_t topFreeLeft, topFreeRight = CONFIG_SCREEN_WIDTH;
+
 /**
- * Print "prefix name" in the top bar, in the small font of the battery
- * percentage: centred if it fits between it and the same margin on the
- * left, else from the left edge, shortening the name if needed.
+ * Print "prefix name" in the top bar, in a small font: centred on the
+ * screen, or as near the centre as the parts of the bar leave room for.
+ * Short of room the prefix goes ("TG ", "Hold ": the colour tells),
+ * then the name is shortened.
  */
 static void _ui_tetraTopText(const char *prefix, const char *name,
                              color_t color)
 {
-    uint16_t side = gfx_getTextWidth(FONT_SIZE_6PT, "100%")
-                  + 2 * layout.horizontal_pad;
-    point_t pos = { layout.top_pos.x, layout.top_pos.y - 2 };
+    uint16_t room = (topFreeRight > topFreeLeft + 4)
+                  ? topFreeRight - topFreeLeft - 4 : 0;
+    point_t pos = { 0, layout.top_pos.y - 2 };
     char text[40];
 
-    _ui_tetraFit(text, sizeof(text), FONT_SIZE_6PT,
-                 CONFIG_SCREEN_WIDTH - 2 * side, prefix, name, "");
-    if (strlen(text) == strlen(prefix) + strlen(name)) {
-        gfx_print(pos, FONT_SIZE_6PT, TEXT_ALIGN_CENTER, color, "%s", text);
-        return;
-    }
-
-    _ui_tetraFit(text, sizeof(text), FONT_SIZE_6PT,
-                 CONFIG_SCREEN_WIDTH - side - layout.horizontal_pad, prefix,
-                 name, "");
-    pos.x = layout.horizontal_pad;
+    _ui_tetraFit(text, sizeof(text), FONT_SIZE_6PT, room, prefix, name, "");
+    if (strlen(text) < strlen(prefix) + strlen(name))
+        _ui_tetraFit(text, sizeof(text), FONT_SIZE_6PT, room, "", name, "");
+    uint16_t w = gfx_getTextWidth(FONT_SIZE_6PT, text);
+    /* Centred on the screen, moved only as far as the battery or the
+     * lock needs */
+    int x = ((int)CONFIG_SCREEN_WIDTH - w) / 2;
+    if (x + w > (int)topFreeRight - 5)
+        x = (int)topFreeRight - 5 - w;
+    if (x < (int)topFreeLeft + 2)
+        x = (int)topFreeLeft + 2;
+    pos.x = (uint16_t)x;
     gfx_print(pos, FONT_SIZE_6PT, TEXT_ALIGN_LEFT, color, "%s", text);
 }
 
@@ -320,13 +333,28 @@ static bool _ui_tetraIsGroup(uint32_t ssi)
 }
 
 /**
+ * TETRA direct mode: how the channel is relayed, and the network.
+ */
+static void _ui_formatDmo(char *buf, size_t len, const struct tetraStatus *ts)
+{
+    static const char *const relays[] = { "Direct", "Repeater", "Gateway",
+                                          "Rep/Gate" };
+    if (ts->relay == 0)
+        snprintf(buf, len, "DMO %s", relays[0]);
+    else
+        snprintf(buf, len, "%s %u", relays[ts->relay & 3], ts->relayAddr);
+}
+
+/**
  * Where the radio is: the name of the current cell, or the network before
- * the cell is known.
+ * the cell is known; in direct mode, how the channel is relayed.
  */
 static void _ui_tetraLocation(const struct tetraStatus *ts, char *buf,
                               size_t len)
 {
-    if (ts->sysinfo)
+    if (ts->dmo)
+        _ui_formatDmo(buf, len, ts);
+    else if (ts->sysinfo)
         _ui_tetraCellName(ts->la, ts->dlFreq, buf, len);
     else
         snprintf(buf, len, "%u-%u", ts->mcc, ts->mnc);
@@ -452,7 +480,7 @@ static void _ui_drawTetraIdle(const struct tetraStatus *ts, bool memory)
              (unsigned long)(freq % 1000000 / 10));
     if (memory)
         snprintf(channel, sizeof(channel), "Ch %u  ",
-                 last_state.channel_index + 1);
+                 last_state.channel_number);
     uint16_t width = CONFIG_SCREEN_WIDTH - 2 * layout.horizontal_pad;
 
     if (!ts->sync) {
@@ -471,6 +499,16 @@ static void _ui_drawTetraIdle(const struct tetraStatus *ts, bool memory)
     }
 
     _ui_tetraDrawTower(big, tetraPlace);
+
+    /* Direct mode: no cell; how the channel is relayed, and its address */
+    if (ts->dmo) {
+        _ui_formatDmo(text, sizeof(text), ts);
+        _ui_tetraBigLine(big, FONT_SIZE_16PT, "T ", tetraMuted, text,
+                         tetraStation);
+        gfx_print(small, layout.line4_font, TEXT_ALIGN_CENTER, tetraMuted,
+                  "%s%s", channel, freqStr);
+        return;
+    }
 
     if (!ts->sysinfo) {
         snprintf(text, sizeof(text), "%u-%u CC %u", ts->mcc, ts->mnc,
@@ -1148,8 +1186,152 @@ static struct uiCall callList[UI_CALLS_MAX]
 static struct uiCall callList[UI_CALLS_MAX];
 #endif
 
+/* The mode whose calls are listed */
+static uint8_t callsMode = OPMODE_TETRA;
+#ifdef UI_CALL_HISTORY
+/* In ui.c: the mode * (-1) or # (+1) goes to */
+extern uint8_t _ui_historyNeighbour(uint8_t mode, int dir);
+#endif
+
+void _ui_callListMode(uint8_t mode)
+{
+    callsMode = mode;
+}
+
+uint8_t _ui_callListModeGet(void)
+{
+    return callsMode;
+}
+
+#ifdef CONFIG_TETRA_CALLREC
+/** The saved calls of a mode other than TETRA, newest first */
+static uint16_t _ui_callListOther(struct uiCall *out, uint16_t max)
+{
+    uint16_t n = 0;
+    uint16_t count = callStore_count();
+    for (uint16_t k = 0; k < count && n < max; k++) {
+        struct callStoreInfo ci;
+        if (!callStore_info(k, &ci))
+            break;
+        if (callStore_mode(&ci) != callsMode)
+            continue;
+        struct uiCall *c = &out[n++];
+        memset(c, 0, sizeof(*c));
+        c->mode = callsMode;
+        c->dst = ci.dst;
+        c->src = ci.talkers[0];
+        if (callsMode == OPMODE_M17) {
+            c->dstHi = ci.la;
+            c->srcHi = (uint16_t)ci.talkers[1];
+        }
+        c->group = (ci.flags & CALLSTORE_GROUP) != 0;
+        c->voice = true;
+        c->recent = -1;
+        long long tick = 0;
+        c->tick = tetraCallRec_heardAt(ci.seq, &tick) ? tick : 0;
+        c->saved = true;
+        c->seq = ci.seq;
+        c->frames = ci.frames;
+        c->year = ci.year;
+        c->day = ci.dayOfYear;
+        c->sec = ci.secOfDay;
+    }
+    return n;
+}
+#endif
+
+/** An M17 callsign from its base 40 code; "ALL" for none */
+static void _ui_m17Callsign(char *buf, size_t len, uint64_t code)
+{
+    static const char alphabet[] = " ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-/.";
+    size_t i = 0;
+    if (code == 0 || code >= 0xEE6B28000000ull) {
+        snprintf(buf, len, "ALL");
+        return;
+    }
+    while (code > 0 && i + 1 < len) {
+        buf[i++] = alphabet[code % 40];
+        code /= 40;
+    }
+    buf[i] = '\0';
+}
+
+/**
+ * A party of a call as shown, by its mode: the called one (dst) or the one
+ * who talked. TETRA and DMR by name from the channel list, M17 by callsign,
+ * FM by channel name or frequency.
+ */
+static void _ui_callParty(char *buf, size_t len, const struct uiCall *c,
+                          bool dst)
+{
+    uint32_t id = dst ? c->dst : c->src;
+    switch (c->mode) {
+        case OPMODE_FM:
+            buf[0] = '\0';
+            if (!dst || id == 0)
+                return;
+#ifdef CONFIG_CHLIST
+            for (size_t i = 0; i < chlist_channelCount(); i++) {
+                struct chlistChannel ch;
+                if (chlist_channel(i, &ch) && ch.mode == OPMODE_FM
+                    && ch.rxHz == id) {
+                    snprintf(buf, len, "%s", ch.name);
+                    return;
+                }
+            }
+#endif
+            snprintf(buf, len, "%lu.%05lu", (unsigned long)(id / 1000000),
+                     (unsigned long)(id % 1000000 / 10));
+            return;
+        case OPMODE_M17:
+            _ui_m17Callsign(buf, len,
+                            id | ((uint64_t)(dst ? c->dstHi : c->srcHi)
+                                  << 32));
+            return;
+        case OPMODE_DMR:
+        case OPMODE_NXDN: {
+#ifdef CONFIG_CHLIST
+            const char *name = chlist_dmrName(id);
+            if (c->mode == OPMODE_DMR && name != NULL) {
+                snprintf(buf, len, "%s", name);
+                return;
+            }
+#endif
+            snprintf(buf, len, "%s%lu", (dst && c->group) ? "TG " : "",
+                     (unsigned long)id);
+            return;
+        }
+        default:
+            _ui_tetraSsiName(buf, len, id, dst && c->group);
+            return;
+    }
+}
+
+/** The mode of a calls list, as shown */
+static const char *_ui_callModeName(uint8_t mode)
+{
+    switch (mode) {
+        case OPMODE_FM:
+            return "FM";
+        case OPMODE_DMR:
+            return "DMR";
+        case OPMODE_M17:
+            return "M17";
+        case OPMODE_NXDN:
+            return "NXDN";
+        default:
+            return "TETRA";
+    }
+}
+
 uint16_t _ui_callList(struct uiCall *out, uint16_t max)
 {
+    if (callsMode == OPMODE_NONE)
+        return 0; /* No mode's calls are saved */
+#ifdef CONFIG_TETRA_CALLREC
+    if (callsMode != OPMODE_TETRA)
+        return _ui_callListOther(out, max);
+#endif
     struct tetraStatus ts;
     uint16_t n = 0;
 
@@ -1158,6 +1340,7 @@ uint16_t _ui_callList(struct uiCall *out, uint16_t max)
         const struct tetraCallEntry *e = &ts.recent.entry[i];
         struct uiCall *c = &out[n++];
         memset(c, 0, sizeof(*c));
+        c->mode = OPMODE_TETRA;
         c->dst = e->dst;
         c->src = e->src;
         c->group = e->group;
@@ -1176,6 +1359,9 @@ uint16_t _ui_callList(struct uiCall *out, uint16_t max)
         struct callStoreInfo ci;
         if (!callStore_info(k, &ci))
             break;
+        // The other modes' saved calls are in their call history pages
+        if (callStore_mode(&ci) != OPMODE_TETRA)
+            continue;
 
         // Heard since power on: the same call as a recent one of that
         // talkgroup then, if there is one
@@ -1191,6 +1377,7 @@ uint16_t _ui_callList(struct uiCall *out, uint16_t max)
         if (c == NULL) {
             c = &out[n++];
             memset(c, 0, sizeof(*c));
+            c->mode = OPMODE_TETRA;
             c->dst = ci.dst;
             c->group = (ci.flags & CALLSTORE_GROUP) != 0;
             c->voice = true;
@@ -1289,19 +1476,60 @@ void _ui_drawTetraRecent(ui_state_t *ui_state)
 #endif
 
     gfx_clearScreen();
-    if (playing)
+    if (playing) {
         gfx_print(layout.top_pos, layout.top_font, TEXT_ALIGN_CENTER, green,
                   "Playing %u:%02u/%u:%02u", played / 60, played % 60,
                   length / 60, length % 60);
-    else
+    } else if (callsMode == OPMODE_NONE) {
         gfx_print(layout.top_pos, layout.top_font, TEXT_ALIGN_CENTER,
                   color_white, "Calls");
+        gfx_print(layout.line2_pos, layout.line2_font, TEXT_ALIGN_CENTER,
+                  color_white, "No mode is saving");
+        gfx_print(layout.line3_pos, layout.line2_font, TEXT_ALIGN_CENTER,
+                  color_white, "any calls");
+        point_t hint = layout.line4_pos;
+        gfx_print(hint, FONT_SIZE_6PT, TEXT_ALIGN_CENTER, tetraMuted,
+                  "Turn on Save calls in");
+        hint.y += 12;
+        gfx_print(hint, FONT_SIZE_6PT, TEXT_ALIGN_CENTER, tetraMuted,
+                  "a mode's settings");
+        return;
+    } else {
+        /* The mode's calls; at the sides, the modes' that * and # go to,
+         * if there are others */
+        char title[16];
+        snprintf(title, sizeof(title), "%s calls", _ui_callModeName(callsMode));
+#ifdef UI_CALL_HISTORY
+        if (_ui_historyNeighbour(callsMode, 1) != callsMode) {
+        char left[8], right[8];
+        snprintf(left, sizeof(left), "*%s",
+                 _ui_callModeName(_ui_historyNeighbour(callsMode, -1)));
+        snprintf(right, sizeof(right), "%s#",
+                 _ui_callModeName(_ui_historyNeighbour(callsMode, 1)));
+        point_t side = { layout.horizontal_pad, layout.top_pos.y };
+        gfx_print(side, FONT_SIZE_6PT, TEXT_ALIGN_LEFT, tetraMuted, "%s",
+                  left);
+        gfx_print(side, FONT_SIZE_6PT, TEXT_ALIGN_RIGHT, tetraMuted, "%s",
+                  right);
+        uint16_t sideW = _ui_tetraTextWidth(FONT_SIZE_6PT, left);
+        uint16_t rightW = _ui_tetraTextWidth(FONT_SIZE_6PT, right);
+        if (rightW > sideW)
+            sideW = rightW;
+        uint16_t roomT = CONFIG_SCREEN_WIDTH
+                       - 2 * (layout.horizontal_pad + sideW + 3);
+        if (_ui_tetraTextWidth(layout.top_font, title) > roomT)
+            snprintf(title, sizeof(title), "%s", _ui_callModeName(callsMode));
+        }
+#endif
+        gfx_print(layout.top_pos, layout.top_font, TEXT_ALIGN_CENTER,
+                  color_white, "%s", title);
+    }
 
     if (count == 0) {
         gfx_print(layout.line2_pos, layout.line2_font, TEXT_ALIGN_CENTER,
                   color_white, "None yet");
 #ifdef CONFIG_TETRA_CALLREC
-        if (!last_state.settings.tetraSaveCalls) {
+        if (callsMode == OPMODE_TETRA && !last_state.settings.tetraSaveCalls) {
             gfx_print(layout.line3_pos, FONT_SIZE_6PT, TEXT_ALIGN_CENTER,
                       tetraMuted, "to keep calls, turn on");
             gfx_print(layout.line4_pos, FONT_SIZE_6PT, TEXT_ALIGN_CENTER,
@@ -1326,7 +1554,8 @@ void _ui_drawTetraRecent(ui_state_t *ui_state)
         const struct uiCall *c = &callList[n];
         bool selected = n == sel;
         bool on = playing && c->saved && c->seq == playSeq;
-        bool isAlarm = tetraIds_isAlarm(c->dst) || tetraIds_isAlarm(c->src);
+        bool isAlarm = c->mode == OPMODE_TETRA
+                    && (tetraIds_isAlarm(c->dst) || tetraIds_isAlarm(c->src));
         color_t ink = selected ? color_black :
                       on       ? green :
                       isAlarm  ? alarm :
@@ -1342,7 +1571,7 @@ void _ui_drawTetraRecent(ui_state_t *ui_state)
         // A recorded call: its length on the right, green while it plays
         uint16_t room = CONFIG_SCREEN_WIDTH - 2 * layout.horizontal_pad;
         if (c->saved) {
-            uint32_t sec = c->frames * 30 / 1000;
+            uint32_t sec = (uint32_t)((uint64_t)c->frames * callStore_slotUs(c->mode) / 1000000);
             snprintf(len, sizeof(len), "%lu:%02lu", (unsigned long)(sec / 60),
                      (unsigned long)(sec % 60));
             point_t right = { layout.horizontal_pad, pos.y };
@@ -1360,8 +1589,8 @@ void _ui_drawTetraRecent(ui_state_t *ui_state)
             left.x += lock;
             room -= lock;
         }
-        uint32_t ssi = (c->dst != 0) ? c->dst : c->src;
-        _ui_tetraSsiName(name, sizeof(name), ssi, c->dst != 0 && c->group);
+        _ui_callParty(name, sizeof(name), c,
+                      c->dst != 0 || c->mode == OPMODE_M17);
         _ui_tetraFit(fitted, sizeof(fitted), layout.menu_font, room, "", name,
                      "");
         gfx_print(left, layout.menu_font, TEXT_ALIGN_LEFT, ink, "%s", fitted);
@@ -1369,8 +1598,10 @@ void _ui_drawTetraRecent(ui_state_t *ui_state)
         // When, and who talked
         _ui_callWhen(when, sizeof(when), c, now);
         who[0] = '\0';
-        if (c->src != 0 && c->dst != 0)
-            _ui_tetraSsiName(who, sizeof(who), c->src, false);
+        if (c->mode == OPMODE_M17 && (c->src != 0 || c->srcHi != 0))
+            _ui_callParty(who, sizeof(who), c, false);
+        else if (c->src != 0 && c->dst != 0)
+            _ui_callParty(who, sizeof(who), c, false);
         else if (c->encrypted)
             snprintf(who, sizeof(who), "encrypted");
         point_t sub = { layout.horizontal_pad, (uint16_t)(pos.y + 9) };
@@ -1457,6 +1688,9 @@ void _ui_drawTetraRecentDetail(ui_state_t *ui_state)
         gfx_print(layout.top_pos, layout.top_font, TEXT_ALIGN_CENTER, green,
                   "Playing %u:%02u/%u:%02u", played / 60, played % 60,
                   length / 60, length % 60);
+    else if (c.mode == OPMODE_FM || c.mode == OPMODE_M17)
+        gfx_print(layout.top_pos, layout.top_font, TEXT_ALIGN_CENTER,
+                  tetraMuted, "%s call", _ui_callModeName(c.mode));
     else
         gfx_print(layout.top_pos, layout.top_font, TEXT_ALIGN_CENTER,
                   tetraMuted, "%s", c.dst == 0 ? "Call" : c.group ? "Group call"
@@ -1472,8 +1706,8 @@ void _ui_drawTetraRecentDetail(ui_state_t *ui_state)
               - gfx_getFontHeight(layout.line1_font)) / 2;
     gfx_drawSymbol(sym, layout.line1_symbol_size, TEXT_ALIGN_LEFT, tetraGroup,
                    SYMBOL_CALL_RECEIVED);
-    if (c.dst != 0)
-        _ui_tetraSsiName(text, sizeof(text), c.dst, c.group);
+    if (c.dst != 0 || c.mode == OPMODE_M17)
+        _ui_callParty(text, sizeof(text), &c, true);
     else
         snprintf(text, sizeof(text), "-");
     _ui_tetraBigLine(l1, FONT_SIZE_12PT, "", tetraGroup, text, tetraGroup);
@@ -1483,13 +1717,21 @@ void _ui_drawTetraRecentDetail(ui_state_t *ui_state)
 #if CONFIG_SCREEN_HEIGHT > 127
     l2.y += 1;
 #endif
-    gfx_drawSymbol(l2, layout.line2_symbol_size, TEXT_ALIGN_LEFT, color_white,
-                   SYMBOL_CALL_MADE);
-    if (c.src != 0) {
-        _ui_tetraSsiName(name, sizeof(name), c.src, false);
+    if (c.mode == OPMODE_FM) {
+        /* FM: no one named; the frequency, under a channel's name */
+        if (c.dst != 0 && (text[0] < '0' || text[0] > '9'))
+            gfx_print(l2, layout.line2_font, TEXT_ALIGN_CENTER, color_white,
+                      "%lu.%05lu MHz", (unsigned long)(c.dst / 1000000),
+                      (unsigned long)(c.dst % 1000000 / 10));
+    } else if (c.src != 0 || (c.mode == OPMODE_M17 && c.srcHi != 0)) {
+        gfx_drawSymbol(l2, layout.line2_symbol_size, TEXT_ALIGN_LEFT,
+                       color_white, SYMBOL_CALL_MADE);
+        _ui_callParty(name, sizeof(name), &c, false);
         gfx_print(l2, layout.line2_font, TEXT_ALIGN_CENTER, color_white,
                   "%s", name);
     } else {
+        gfx_drawSymbol(l2, layout.line2_symbol_size, TEXT_ALIGN_LEFT,
+                       color_white, SYMBOL_CALL_MADE);
         gfx_print(l2, layout.line2_font, TEXT_ALIGN_CENTER, tetraMuted,
                   "unknown");
     }
@@ -1508,7 +1750,7 @@ void _ui_drawTetraRecentDetail(ui_state_t *ui_state)
                   tetraMuted, "%s", age);
 
     if (c.saved) {
-        uint32_t sec = c.frames * 30 / 1000;
+        uint32_t sec = (uint32_t)((uint64_t)c.frames * callStore_slotUs(c.mode) / 1000000);
         gfx_print(layout.line4_pos, layout.line4_font, TEXT_ALIGN_CENTER,
                   green, "Saved, %lu:%02lu", (unsigned long)(sec / 60),
                   (unsigned long)(sec % 60));
@@ -1520,10 +1762,14 @@ void _ui_drawTetraRecentDetail(ui_state_t *ui_state)
 
     // What the keys do here
     point_t hint = { 0, CONFIG_SCREEN_HEIGHT - 3 };
-    gfx_print(hint, FONT_SIZE_6PT, TEXT_ALIGN_CENTER, tetraText, "%s",
-              c.saved ? (playing ? "green: stop   #: hold" :
-                                   "green: play   #: hold")
-                      : "green: hold   red: back");
+    const char *keys;
+    if (c.mode != OPMODE_TETRA)
+        keys = playing ? "green: stop   red: back" : "green: play   red: back";
+    else if (c.saved)
+        keys = playing ? "green: stop   #: hold" : "green: play   #: hold";
+    else
+        keys = "green: hold   red: back";
+    gfx_print(hint, FONT_SIZE_6PT, TEXT_ALIGN_CENTER, tetraText, "%s", keys);
 }
 
 /* Lines of the field test screen, in a small font */
@@ -1859,7 +2105,8 @@ void _ui_drawMainBackground()
 #define BAT_TIP_W 2
 #define BAT_TIP_H 4
 
-static void _ui_drawBatteryPercent(uint8_t charge)
+/** @return the x where it starts */
+static uint16_t _ui_drawBatteryPercent(uint16_t right, uint8_t charge)
 {
     const color_t white = { 255, 255, 255, 255 };
     const color_t black = { 0, 0, 0, 255 };
@@ -1871,8 +2118,7 @@ static void _ui_drawBatteryPercent(uint8_t charge)
         charge = 100;
     color_t fill = (charge < 20) ? red : (charge < 50) ? amber : green;
 
-    point_t body = { (uint16_t)(CONFIG_SCREEN_WIDTH - layout.horizontal_pad
-                                - BAT_TIP_W - BAT_W),
+    point_t body = { (uint16_t)(right - BAT_TIP_W - BAT_W),
                      (uint16_t)((layout.top_h - BAT_H) / 2) };
 
     /* Outline with rounded corners, and the tip */
@@ -1913,6 +2159,56 @@ static void _ui_drawBatteryPercent(uint8_t charge)
         gfx_print(o, FONT_SIZE_6PT, TEXT_ALIGN_LEFT, black, "%s", text);
     }
     gfx_print(t, FONT_SIZE_6PT, TEXT_ALIGN_LEFT, white, "%s", text);
+    return body.x;
+}
+#endif
+
+#if CONFIG_SCREEN_HEIGHT > 127
+/*
+ * Top bar parts of the 128-line screens: the battery on the right
+ */
+static const color_t topLow = { 240, 60, 50, 255 };
+
+/**
+ * The battery: an outline filled to the charge, red when low.
+ *
+ * @return the x where it starts.
+ */
+static uint16_t _ui_drawTopBatteryIcon(uint16_t right, uint8_t charge)
+{
+    const uint16_t w = 20, h = 10, tipW = 2, tipH = 4;
+    if (charge > 100)
+        charge = 100;
+    point_t body = { (uint16_t)(right - tipW - w),
+                     (uint16_t)((layout.top_h - h) / 2) };
+    color_t fill = (charge < 20) ? topLow : color_white;
+
+    gfx_drawRect(body, w, h, color_white, false);
+    point_t tip = { (uint16_t)(body.x + w),
+                    (uint16_t)(body.y + (h - tipH) / 2) };
+    gfx_drawRect(tip, tipW, tipH, color_white, true);
+    uint16_t fw = (uint16_t)(((w - 4) * charge + 50) / 100);
+    if (charge > 0 && fw == 0)
+        fw = 1;
+    point_t f = { (uint16_t)(body.x + 2), (uint16_t)(body.y + 2) };
+    if (fw > 0)
+        gfx_drawRect(f, fw, h - 4, fill, true);
+    return body.x;
+}
+
+/**
+ * The percentage, right-aligned, in the small font of the talkgroup filter
+ * beside it, on the same line. @return the x where it starts
+ */
+static uint16_t _ui_drawTopPercent(uint16_t right, uint8_t charge)
+{
+    char text[6];
+    snprintf(text, sizeof(text), "%u%%", (charge > 100) ? 100 : charge);
+    uint16_t w = gfx_getTextWidth(FONT_SIZE_6PT, text);
+    point_t p = { (uint16_t)(right - w), (uint16_t)(layout.top_pos.y - 2) };
+    gfx_print(p, FONT_SIZE_6PT, TEXT_ALIGN_LEFT,
+              (charge < 20) ? topLow : color_white, "%s", text);
+    return p.x;
 }
 #endif
 
@@ -1926,51 +2222,86 @@ void _ui_drawMainTop(ui_state_t * ui_state)
               color_white, "%02d:%02d:%02d", local_time.hour,
               local_time.minute, local_time.second);
 #endif
-#ifdef CONFIG_TETRA
-    // Talkgroup filter, if the built-in list defines any: yellow while it
-    // holds calls back
-    if ((last_state.channel.mode == OPMODE_TETRA)
-        && (tetraIds_filterCount() > 1) && (tetraIds_held() == 0)) {
-        // Small font, as the battery percentage, to leave room for it
-        size_t filter = tetraIds_selectedFilter();
-        _ui_tetraTopText("TG ", tetraIds_filterName(filter),
-                         (filter != 0) ? yellow_fab413 : color_white);
-    }
+    topFreeLeft = layout.horizontal_pad;
+    topFreeRight = CONFIG_SCREEN_WIDTH - layout.horizontal_pad;
 
-    // A held talkgroup, in place of the filter, named as in the calls
-    if ((last_state.channel.mode == OPMODE_TETRA) && (tetraIds_held() != 0)) {
-        char name[24];
-        _ui_tetraSsiName(name, sizeof(name), tetraIds_held(),
-                         _ui_tetraIsGroup(tetraIds_held()));
-        _ui_tetraTopText("Hold ", name, yellow_fab413);
+#if CONFIG_SCREEN_HEIGHT > 127
+    // Left: the keypad lock
+    if (ui_state->input_locked == true) {
+        point_t p = { topFreeLeft, layout.top_pos.y };
+        gfx_drawSymbol(p, layout.top_symbol_size, TEXT_ALIGN_LEFT,
+                       color_white, SYMBOL_LOCK);
+        topFreeLeft += 12;
     }
 #endif
-    // If the radio has no built-in battery, print input voltage
+
+    // Right: the battery, as set, and the signal bars left of it
+    uint16_t right = CONFIG_SCREEN_WIDTH - layout.horizontal_pad;
 #ifdef CONFIG_BAT_NONE
+    // If the radio has no built-in battery, print input voltage
     gfx_print(layout.top_pos, layout.top_font, TEXT_ALIGN_RIGHT,
               color_white,"%u.%uV", last_state.v_bat/1000, (last_state.v_bat % 1000) /100);
-#else
-    if(last_state.settings.showBatteryIcon) {
+    right -= gfx_getTextWidth(layout.top_font, "00.0V");
+#elif CONFIG_SCREEN_HEIGHT > 127
+    uint8_t charge = last_state.charge;
+    switch (last_state.settings.batteryStyle) {
+        case BATTERY_ICON:
+            right = _ui_drawTopBatteryIcon(right, charge);
+            break;
+        case BATTERY_PERCENT:
+            right = _ui_drawTopPercent(right, charge);
+            break;
+        case BATTERY_PERCENT_IN_ICON:
 #ifdef CONFIG_BATTERY_PERCENT_ICON
-        _ui_drawBatteryPercent(last_state.charge);
+            right = _ui_drawBatteryPercent(right, charge);
 #else
-        // print battery icon on top bar, use 4 px padding
-        uint16_t bat_width = CONFIG_SCREEN_WIDTH / 9;
-        uint16_t bat_height = layout.top_h - (layout.status_v_pad * 2);
-        point_t bat_pos = {CONFIG_SCREEN_WIDTH - bat_width - layout.horizontal_pad,
-                        layout.status_v_pad};
-        gfx_drawBattery(bat_pos, bat_width, bat_height, last_state.charge);
+            right = _ui_drawTopBatteryIcon(right, charge);
 #endif
-    } else {
-        // print the battery percentage
-        point_t bat_pos = {layout.top_pos.x, layout.top_pos.y - 2};
-        gfx_print(bat_pos , FONT_SIZE_6PT, TEXT_ALIGN_RIGHT,
-        color_white,"%d%%", last_state.charge);
+            break;
+        default:
+            right = _ui_drawTopPercent(right, charge);
+            right = _ui_drawTopBatteryIcon(right - 3, charge);
+            break;
+    }
+#else
+    // print battery icon on top bar, use 4 px padding
+    uint16_t bat_width = CONFIG_SCREEN_WIDTH / 9;
+    uint16_t bat_height = layout.top_h - (layout.status_v_pad * 2);
+    point_t bat_pos = {CONFIG_SCREEN_WIDTH - bat_width - layout.horizontal_pad,
+                    layout.status_v_pad};
+    gfx_drawBattery(bat_pos, bat_width, bat_height, last_state.charge);
+    right = bat_pos.x;
+#endif
+    // T mode: the talkgroup filter, if the built-in list defines any,
+    // yellow while it holds calls back; or a held talkgroup, named as in
+    // the calls
+    const char *tgPrefix = NULL;
+    char tgName[24] = "";
+    color_t tgColor = yellow_fab413;
+#ifdef CONFIG_TETRA
+    if ((last_state.channel.mode == OPMODE_TETRA) && (tetraIds_held() != 0)) {
+        tgPrefix = "Hold ";
+        _ui_tetraSsiName(tgName, sizeof(tgName), tetraIds_held(),
+                         _ui_tetraIsGroup(tetraIds_held()));
+    } else if ((last_state.channel.mode == OPMODE_TETRA)
+               && (tetraIds_filterCount() > 1)) {
+        size_t filter = tetraIds_selectedFilter();
+        tgPrefix = "TG ";
+        snprintf(tgName, sizeof(tgName), "%s", tetraIds_filterName(filter));
+        if (filter == 0)
+            tgColor = color_white;
     }
 #endif
+
+    topFreeRight = right;
+
+    if (tgPrefix != NULL)
+        _ui_tetraTopText(tgPrefix, tgName, tgColor);
+#if CONFIG_SCREEN_HEIGHT <= 127
     if (ui_state->input_locked == true)
       gfx_drawSymbol(layout.top_pos, layout.top_symbol_size, TEXT_ALIGN_LEFT,
                      color_white, SYMBOL_LOCK);
+#endif
 }
 
 void _ui_drawBankChannel()
@@ -1979,7 +2310,7 @@ void _ui_drawBankChannel()
     uint16_t b = (last_state.bank_enabled) ? last_state.bank : 0;
     gfx_print(layout.line1_pos, layout.line1_font, TEXT_ALIGN_CENTER,
               color_white, "%01d-%03d: %.12s",
-              b, last_state.channel_index + 1, last_state.channel.name);
+              b, last_state.channel_number, last_state.channel.name);
 }
 
 const char* _ui_getToneEnabledString(bool tone_tx_enable, bool tone_rx_enable,
@@ -2290,6 +2621,9 @@ extern void _ui_drawM17Main(ui_state_t *ui_state, bool memory);
 #ifdef CONFIG_DMR_RX
 extern void _ui_drawDmrMain(ui_state_t *ui_state, bool memory);
 #endif
+#ifdef CONFIG_NXDN_RX
+extern void _ui_drawNxdnMain(ui_state_t *ui_state, bool memory);
+#endif
 
 /**
  * Main screens drawn by ui_modes.c: FM, M17 and DMR.
@@ -2308,6 +2642,11 @@ static bool _ui_drawModeMain(ui_state_t *ui_state, bool memory)
         #ifdef CONFIG_DMR_RX
         case OPMODE_DMR:
             _ui_drawDmrMain(ui_state, memory);
+            return true;
+        #endif
+        #ifdef CONFIG_NXDN_RX
+        case OPMODE_NXDN:
+            _ui_drawNxdnMain(ui_state, memory);
             return true;
         #endif
         #if defined(CONFIG_UI_FM_SCREEN) && defined(CONFIG_M17)

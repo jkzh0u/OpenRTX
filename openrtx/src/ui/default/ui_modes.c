@@ -42,6 +42,15 @@
 #ifdef CONFIG_DMR_TX
 #include "protocols/DMR/DmrTx.h"
 #endif
+#ifdef CONFIG_NXDN_TX
+#include "protocols/NXDN/NxdnTx.h"
+#endif
+#ifdef CONFIG_NXDN_RX
+#include "protocols/NXDN/NxdnStatus.h"
+#endif
+#endif
+#ifdef UI_CALL_HISTORY
+#include "protocols/TETRA/TetraCallStore.h"
 #endif
 
 /* Colours, as on the TETRA screens */
@@ -181,6 +190,43 @@ static void _ui_mdPieces(point_t pos, fontSize_t font, const struct mdPiece *p,
     }
 }
 
+#if defined(CONFIG_DMR_RX) || defined(CONFIG_NXDN_RX)
+/**
+ * The DMR and NXDN "last heard" line, too wide for the screen (a long
+ * name): "ago" goes first, then the mode, then the colour code or RAN; the
+ * caller stays.
+ *
+ * @return the pieces left.
+ */
+static size_t _ui_mdFitHeard(struct mdPiece *p, size_t n)
+{
+    for (int step = 0; step < 3; step++) {
+        uint16_t gap = _ui_mdTextWidth(FONT_SIZE_6PT, "  ");
+        uint16_t total = 0;
+        for (size_t i = 0; i < n; i++)
+            total += _ui_mdTextWidth(FONT_SIZE_6PT, p[i].text)
+                   + ((i > 0) ? gap : 0);
+        if (total <= CONFIG_SCREEN_WIDTH - 2 * layout.horizontal_pad)
+            break;
+        if (step == 0) {
+            for (size_t i = 0; i < n; i++) {
+                char *ago = strstr(p[i].text, " ago");
+                if (ago != NULL)
+                    *ago = '\0';
+            }
+        } else if (step == 1 && n > 1) {
+            memmove(&p[0], &p[1], (n - 1) * sizeof(p[0]));
+            n--;
+        } else if (step == 2 && n > 1
+                   && (strncmp(p[n - 1].text, "CC", 2) == 0
+                       || strncmp(p[n - 1].text, "RAN", 3) == 0)) {
+            n--;
+        }
+    }
+    return n;
+}
+#endif
+
 /** Text in the top bar, left, in the small font of the battery figure */
 static void _ui_mdTopText(const char *label, const char *text, color_t color)
 {
@@ -223,11 +269,13 @@ static void _ui_mdMeterArea(point_t *pos, uint16_t *width, uint16_t *height)
 
 /*
  * The microphone's level for its bar, in decibels as a recording meter:
- * speech sits far below full scale (peaks of a few thousand of 32767), and
- * on a straight scale the bar barely moved. From MIC_BAR_FLOOR_DB below full
- * scale (empty) to full scale (full).
+ * speech sits far below full scale (peaks of 1500 to 5000 of 32767 logged,
+ * -27 to -16 dB), and on a straight scale the bar barely moved. Empty at
+ * MIC_BAR_FLOOR_DB, full at MIC_BAR_TOP_DB below full scale: normal speech
+ * fills it about half to nine tenths.
  */
-#define MIC_BAR_FLOOR_DB 42.0f
+#define MIC_BAR_FLOOR_DB 44.0f
+#define MIC_BAR_TOP_DB 14.0f
 
 static unsigned _ui_micBar(void)
 {
@@ -235,7 +283,8 @@ static unsigned _ui_micBar(void)
     if (level == 0)
         return 0;
     float db = 20.0f * log10f((float)level / 255.0f);
-    float bar = (db + MIC_BAR_FLOOR_DB) / MIC_BAR_FLOOR_DB * 255.0f;
+    float bar = (db + MIC_BAR_FLOOR_DB) / (MIC_BAR_FLOOR_DB - MIC_BAR_TOP_DB)
+              * 255.0f;
     return (bar <= 0.0f) ? 0 : (bar >= 255.0f) ? 255 : (unsigned)bar;
 }
 
@@ -303,6 +352,64 @@ static void _ui_mdBigFreq(point_t pos, uint32_t hz, color_t color)
     gfx_print(pos, FONT_SIZE_16PT, TEXT_ALIGN_LEFT, color, "%s", big);
     pos.x += wb + 2;
     gfx_print(pos, FONT_SIZE_10PT, TEXT_ALIGN_LEFT, color, "%s", small);
+}
+
+/**
+ * The line below the big one, centred. When it ends with a frequency (MHz
+ * with 5 decimals, "Ch 3  146.52000"), its last 2 digits are smaller, as on
+ * the big line in VFO mode.
+ */
+static void _ui_mdSmallLine(point_t pos, color_t color, const char *text)
+{
+    const fontSize_t font = layout.line4_font;
+    const fontSize_t tail = FONT_SIZE_6PT;
+    size_t n = strlen(text);
+    bool freq = (n >= 9) && (text[n - 6] == '.');
+    for (size_t i = n - 5; freq && i < n; i++)
+        freq = (text[i] >= '0') && (text[i] <= '9');
+    if (!freq) {
+        gfx_print(pos, font, TEXT_ALIGN_CENTER, color, "%s", text);
+        return;
+    }
+
+    char head[64];
+    snprintf(head, sizeof(head), "%.*s", (int)(n - 2), text);
+    uint16_t wh = _ui_mdTextWidth(font, head);
+    uint16_t wt = _ui_mdTextWidth(tail, text + n - 2);
+    int x = ((int)CONFIG_SCREEN_WIDTH - wh - wt - 1) / 2;
+    pos.x = (uint16_t)(x < 0 ? 0 : x);
+    gfx_print(pos, font, TEXT_ALIGN_LEFT, color, "%s", head);
+    pos.x += wh + 1;
+    gfx_print(pos, tail, TEXT_ALIGN_LEFT, color, "%s", text + n - 2);
+}
+
+/**
+ * While scanning: "Scan up  Ch 3" (memory mode) for the line below the big
+ * one, in yellow.
+ *
+ * @return false when not scanning.
+ */
+static bool _ui_mdScanText(const ui_state_t *ui_state, bool memory, char *text,
+                           size_t len)
+{
+#ifdef CONFIG_SCAN
+    if (!ui_state->scan_on)
+        return false;
+    const char *what = ui_state->scan_stopped   ? "Paused" :
+                       (ui_state->scan_dir > 0) ? "Scan up" :
+                                                  "Scan down";
+    if (memory)
+        snprintf(text, len, "%s  Ch %u", what, last_state.channel_number);
+    else
+        snprintf(text, len, "%s", what);
+    return true;
+#else
+    (void)ui_state;
+    (void)memory;
+    (void)text;
+    (void)len;
+    return false;
+#endif
 }
 
 /** Big and small line positions, a little apart on a 128-line screen */
@@ -423,7 +530,7 @@ void _ui_drawFmMain(ui_state_t *ui_state, bool memory)
     _ui_mdFreq(freq, sizeof(freq), tx ? ch->tx_frequency : ch->rx_frequency);
     if (memory) {
         _ui_mdBigLine(big, FONT_SIZE_16PT, 0, NULL, color, ch->name, color);
-        snprintf(text, sizeof(text), "Ch %u  %s", last_state.channel_index + 1,
+        snprintf(text, sizeof(text), "Ch %u  %s", last_state.channel_number,
                  freq);
     } else {
         _ui_mdBigFreq(big, tx ? ch->tx_frequency : ch->rx_frequency, color);
@@ -468,14 +575,13 @@ void _ui_drawFmMain(ui_state_t *ui_state, bool memory)
                                                       "Scan down";
         if (memory)
             snprintf(text, sizeof(text), "%s  Ch %u", what,
-                     last_state.channel_index + 1);
+                     last_state.channel_number);
         else
             snprintf(text, sizeof(text), "%s", what);
         smallColor = yellow_fab413;
     }
 #endif
-    gfx_print(small, layout.line4_font, TEXT_ALIGN_CENTER, smallColor, "%s",
-              text);
+    _ui_mdSmallLine(small, smallColor, text);
 
     /* Signal, with the squelch level as a tick; the squelch opens at
      * -127 + level * 66 / 15 dBm (OpMode_FM) */
@@ -582,8 +688,8 @@ void _ui_drawM17Main(ui_state_t *ui_state, bool memory)
         color_t color = tx ? mdTx : color_white;
         if (memory) {
             _ui_mdBigLine(big, FONT_SIZE_16PT, 0, NULL, color, ch->name, color);
-            snprintf(text, sizeof(text), "Ch %u  %s",
-                     last_state.channel_index + 1, freq);
+            snprintf(text, sizeof(text), "Ch %u  %s", last_state.channel_number,
+                     freq);
         } else {
             _ui_mdBigFreq(big, tx ? ch->tx_frequency : ch->rx_frequency, color);
             uint32_t step = freq_steps[last_state.step_index];
@@ -600,12 +706,13 @@ void _ui_drawM17Main(ui_state_t *ui_state, bool memory)
             smallColor = mdTx;
         }
     }
+    if (!tx && !call && _ui_mdScanText(ui_state, memory, text, sizeof(text)))
+        smallColor = yellow_fab413;
     char fitted[64];
     snprintf(fitted, sizeof(fitted), "%s", text);
     _ui_mdFit(fitted, layout.line4_font,
               CONFIG_SCREEN_WIDTH - 2 * layout.horizontal_pad);
-    gfx_print(small, layout.line4_font, TEXT_ALIGN_CENTER, smallColor, "%s",
-              fitted);
+    _ui_mdSmallLine(small, smallColor, fitted);
 
     unsigned slevel = rssiToSlevel(last_state.rssi);
     _ui_mdMeter("SIG", slevel, 11, call ? mdVoice : _ui_mdTraffic(slevel, 7, 4),
@@ -1111,8 +1218,18 @@ static void _ui_drawDmrTx(bool memory, long long since)
 
     /* Line 3: where: the channel, or the frequency, and the colour code */
     _ui_mdFreq(freq, sizeof(freq), ch->tx_frequency);
-    snprintf(text, sizeof(text), "%s  CC %u", memory ? ch->name : freq,
-             dmrTx_colourCode(last_state.settings.dmrTxCc));
+    char name[sizeof(ch->name) + 1];
+    snprintf(name, sizeof(name), "%s", memory ? ch->name : freq);
+    /* A long name is cut so that the colour code stays on the line */
+    for (size_t len = strlen(name);; len--) {
+        name[len] = '\0';
+        snprintf(text, sizeof(text), "%s  CC %u", name,
+                 dmrTx_colourCode(last_state.settings.dmrTxCc));
+        if (len <= 1
+            || _ui_mdTextWidth(layout.line3_font, text)
+                   <= CONFIG_SCREEN_WIDTH - 2 * layout.horizontal_pad)
+            break;
+    }
     gfx_print(l3, layout.line3_font, TEXT_ALIGN_CENTER, mdPlace, "%s", text);
 
     /* Line 4: transmitting, for how long, and the privacy */
@@ -1257,31 +1374,7 @@ void _ui_drawDmrMain(ui_state_t *ui_state, bool memory)
         snprintf(p[n].text, sizeof(p[n].text), "CC %u", ds.colourCode);
         p[n++].color = mdPlace;
     }
-    /*
-     * Too wide for the screen (a long name): "ago" goes first, then the
-     * mode, then the colour code; the caller stays
-     */
-    for (int step = 0; step < 3; step++) {
-        uint16_t gap = _ui_mdTextWidth(FONT_SIZE_6PT, "  ");
-        uint16_t total = 0;
-        for (size_t i = 0; i < n; i++)
-            total += _ui_mdTextWidth(FONT_SIZE_6PT, p[i].text)
-                   + ((i > 0) ? gap : 0);
-        if (total <= CONFIG_SCREEN_WIDTH - 2 * layout.horizontal_pad)
-            break;
-        if (step == 0) {
-            for (size_t i = 0; i < n; i++) {
-                char *ago = strstr(p[i].text, " ago");
-                if (ago != NULL)
-                    *ago = '\0';
-            }
-        } else if (step == 1 && n > 1) {
-            memmove(&p[0], &p[1], (n - 1) * sizeof(p[0]));
-            n--;
-        } else if (step == 2 && n > 1 && strncmp(p[n - 1].text, "CC", 2) == 0) {
-            n--;
-        }
-    }
+    n = _ui_mdFitHeard(p, n);
     _ui_mdPieces(l1, FONT_SIZE_6PT, p, n);
 
     uint32_t hz = (ds.tunedHz != 0) ? ds.tunedHz :
@@ -1299,11 +1392,12 @@ void _ui_drawDmrMain(ui_state_t *ui_state, bool memory)
     else
         _ui_mdBigFreq(big, hz, color_white);
 
-    if (memory) {
-        snprintf(text, sizeof(text), "Ch %u  %s", last_state.channel_index + 1,
+    if (_ui_mdScanText(ui_state, memory, text, sizeof(text))) {
+        _ui_mdSmallLine(small, yellow_fab413, text);
+    } else if (memory) {
+        snprintf(text, sizeof(text), "Ch %u  %s", last_state.channel_number,
                  freq);
-        gfx_print(small, layout.line4_font, TEXT_ALIGN_CENTER, mdMuted, "%s",
-                  text);
+        _ui_mdSmallLine(small, mdMuted, text);
 #ifdef CONFIG_CHLIST
         uint8_t key[5], keyId;
         if (chlist_dmrKey(last_state.channel_index, key, &keyId))
@@ -1326,6 +1420,290 @@ void _ui_drawDmrMain(ui_state_t *ui_state, bool memory)
 
     _ui_drawDmrMeter(&ds);
 }
+
+#ifdef CONFIG_NXDN_RX
+/** Who an NXDN call is to: TG 100, or the unit called */
+static void _ui_nxdnCallDst(char *buf, size_t len, const struct nxdnCall *c)
+{
+    const char *name = NULL;
+#ifdef CONFIG_CHLIST
+    if (c->ids)
+        name = chlist_nxdnName(c->dst);
+#endif
+    if (!c->ids)
+        snprintf(buf, len, "Voice");
+    else if (name != NULL)
+        snprintf(buf, len, "%s", name);
+    else
+        snprintf(buf, len, "%s %u", c->group ? "TG" : "To", c->dst);
+}
+
+/** An NXDN unit as shown: its name from the list (NXDN_ID), else ID n */
+static void _ui_nxdnUnit(char *buf, size_t len, uint16_t id)
+{
+    const char *name = NULL;
+#ifdef CONFIG_CHLIST
+    name = chlist_nxdnName(id);
+#endif
+    if (name != NULL)
+        snprintf(buf, len, "%s", name);
+    else
+        snprintf(buf, len, "ID %u", id);
+}
+
+static const char *_ui_nxdnCipher(uint8_t cipher)
+{
+    switch (cipher) {
+        case NXDN_CIPHER_SCRAMBLER:
+            return "Scrambled";
+        case NXDN_CIPHER_DES:
+            return "DES";
+        case NXDN_CIPHER_AES:
+            return "AES";
+        default:
+            return "Encrypted";
+    }
+}
+
+/** The NXDN meter: volume, signal and decoding quality, as DMR's */
+static void _ui_drawNxdnMeter(const struct nxdnStatus *ns)
+{
+    unsigned slevel = rssiToSlevel(last_state.rssi);
+    unsigned quality = 0;
+
+    if (ns->locked && ns->symbolError < 40)
+        quality = (ns->symbolError <= 12) ? 255 :
+                                            (40 - ns->symbolError) * 255 / 28;
+    _ui_mdMeter("SIG", slevel, 11, _ui_mdTraffic(slevel, 7, 4), 0, "DEC",
+                quality, 255, _ui_mdTraffic(quality, 170, 90));
+}
+
+/**
+ * NXDN main screen, as DMR's. During a call: the group or unit called
+ * large, the talking unit, the RAN (and the traffic channel of a call
+ * followed from a control channel), and how long it has been talking.
+ * Else: the last call heard ("NXDN CC" on a control channel), the channel
+ * or frequency large, and below it the frequency.
+ */
+#ifdef CONFIG_NXDN_TX
+/**
+ * While transmitting: who is called, as whom, on what, for how long; the
+ * power and the microphone below.
+ *
+ * @param memory: memory mode (the channel's name), else VFO.
+ * @param since: tick the transmission began.
+ */
+static void _ui_drawNxdnTx(bool memory, long long since)
+{
+    const channel_t *ch = &last_state.channel;
+    char text[40], freq[16], id[24];
+    point_t l1 = layout.line1_pos, l2 = layout.line2_pos;
+    point_t l3 = layout.line3_pos, l4 = layout.line4_pos;
+#if CONFIG_SCREEN_HEIGHT > 127
+    l1.y += 3;
+    l2.y += 1;
+    l3.y -= 1;
+    l4.y -= 3;
+#endif
+
+    /* Line 1: the talkgroup called, large, by name if the list has it */
+    point_t sym = l1;
+    sym.y -= (gfx_getFontHeight(FONT_SIZE_12PT)
+              - gfx_getFontHeight(layout.line1_font))
+           / 2;
+    gfx_drawSymbol(sym, layout.line1_symbol_size, TEXT_ALIGN_LEFT, mdTx,
+                   SYMBOL_CALL_MADE);
+    uint16_t tg = nxdnTx_talkgroup(last_state.settings.nxdnTxTg);
+    const char *name = NULL;
+#ifdef CONFIG_CHLIST
+    name = chlist_nxdnName(tg);
+#endif
+    if (name != NULL)
+        snprintf(text, sizeof(text), "%s", name);
+    else
+        snprintf(text, sizeof(text), "TG %u", tg);
+    _ui_mdBigLine(l1, FONT_SIZE_12PT, gfx_getFontHeight(layout.line1_font) + 2,
+                  NULL, mdTx, text, mdTx);
+
+    /* Line 2: as whom */
+    _ui_nxdnUnit(id, sizeof(id), nxdnTx_unitId(last_state.settings.nxdnTxId));
+    gfx_print(l2, layout.line2_font, TEXT_ALIGN_CENTER, color_white, "from %s",
+              id);
+
+    /* Line 3: the channel, or the frequency, and the RAN; a long name cut */
+    _ui_mdFreq(freq, sizeof(freq), ch->tx_frequency);
+    char where[sizeof(ch->name) + 1];
+    snprintf(where, sizeof(where), "%s", memory ? ch->name : freq);
+    for (size_t len = strlen(where);; len--) {
+        where[len] = '\0';
+        snprintf(text, sizeof(text), "%s  RAN %u", where,
+                 nxdnTx_ran(last_state.settings.nxdnTxRan));
+        if (len <= 1
+            || _ui_mdTextWidth(layout.line3_font, text)
+                   <= CONFIG_SCREEN_WIDTH - 2 * layout.horizontal_pad)
+            break;
+    }
+    gfx_print(l3, layout.line3_font, TEXT_ALIGN_CENTER, mdPlace, "%s", text);
+
+    /* Line 4: transmitting, for how long */
+    char d[24];
+    _ui_mdDuration(d, sizeof(d), getTick() - since);
+    gfx_print(l4, layout.line4_font, TEXT_ALIGN_CENTER, mdTx, "Transmitting %s",
+              d);
+
+    _ui_mdMeter("PWR", ch->power / 100, 50, mdTx, 0, "MIC", _ui_micBar(), 255,
+                mdTx);
+}
+#endif
+
+void _ui_drawNxdnMain(ui_state_t *ui_state, bool memory)
+{
+    (void)ui_state;
+    struct nxdnStatus ns;
+    long long now = getTick();
+    char text[40], freq[16];
+
+#ifdef CONFIG_NXDN_TX
+    static bool wasTx;
+    static long long txSince;
+    bool tx = (rtx_getCurrentStatus().opStatus == TX);
+    if (tx && !wasTx)
+        txSince = now;
+    wasTx = tx;
+    if (tx) {
+        _ui_drawNxdnTx(memory, txSince);
+        return;
+    }
+#endif
+
+    nxdn_getStatus(&ns);
+
+    const struct nxdnStatusCall *sc = nxdn_shownCall(&ns, now);
+    if (sc != NULL) {
+        const struct nxdnCall *c = &sc->call;
+        point_t l1 = layout.line1_pos, l2 = layout.line2_pos;
+        point_t l3 = layout.line3_pos, l4 = layout.line4_pos;
+#if CONFIG_SCREEN_HEIGHT > 127
+        l1.y += 3;
+        l2.y += 1;
+        l3.y -= 1;
+        l4.y -= 3;
+#endif
+        bool emergency = c->ids && c->emergency;
+        color_t dstColor = emergency ? mdTx : mdGroup;
+
+        point_t sym = l1;
+        sym.y -= (gfx_getFontHeight(FONT_SIZE_12PT)
+                  - gfx_getFontHeight(layout.line1_font))
+               / 2;
+        gfx_drawSymbol(sym, layout.line1_symbol_size, TEXT_ALIGN_LEFT, dstColor,
+                       SYMBOL_CALL_RECEIVED);
+        _ui_nxdnCallDst(text, sizeof(text), c);
+        _ui_mdBigLine(l1, FONT_SIZE_12PT,
+                      gfx_getFontHeight(layout.line1_font) + 2, NULL, dstColor,
+                      text, dstColor);
+
+        gfx_drawSymbol(l2, layout.line2_symbol_size, TEXT_ALIGN_LEFT,
+                       color_white, SYMBOL_CALL_MADE);
+        if (c->ids) {
+            _ui_nxdnUnit(text, sizeof(text), c->src);
+            gfx_print(l2, layout.line2_font, TEXT_ALIGN_CENTER, color_white,
+                      "%s", text);
+        } else
+            gfx_print(l2, layout.line2_font, TEXT_ALIGN_CENTER, mdMuted,
+                      "unknown");
+
+        if (ns.followHz != 0) {
+            /* Followed from a control channel: the traffic channel */
+            _ui_mdFreq(freq, sizeof(freq), ns.followHz);
+            snprintf(text, sizeof(text), "RAN %u  %s", c->ran, freq);
+        } else if (c->ranKnown)
+            snprintf(text, sizeof(text), "NXDN  RAN %u%s", c->ran,
+                     c->lateEntry ? "  late" : "");
+        else
+            snprintf(text, sizeof(text), "NXDN%s",
+                     c->lateEntry ? "  late" : "");
+        gfx_print(l3, layout.line3_font, TEXT_ALIGN_CENTER, mdPlace, "%s",
+                  text);
+
+        if (emergency) {
+            gfx_print(l4, layout.line4_font, TEXT_ALIGN_CENTER, mdTx,
+                      "Emergency");
+        } else if (c->ids && c->cipher != NXDN_CIPHER_NONE) {
+            gfx_drawSymbol(l4, layout.line4_symbol_size, TEXT_ALIGN_LEFT,
+                           mdWarn, SYMBOL_LOCK);
+            gfx_print(l4, layout.line4_font, TEXT_ALIGN_CENTER, mdWarn, "%s",
+                      _ui_nxdnCipher(c->cipher));
+        } else if (sc->active) {
+            char d[24];
+            _ui_mdDuration(d, sizeof(d), now - sc->start);
+            gfx_print(l4, layout.line4_font, TEXT_ALIGN_CENTER, mdTalk,
+                      "Voice %s", d);
+        } else {
+            gfx_print(l4, layout.line4_font, TEXT_ALIGN_CENTER, mdMuted,
+                      "Ended");
+        }
+        _ui_drawNxdnMeter(&ns);
+        return;
+    }
+
+    /* No call: line 1 the mode, the last call heard and the RAN */
+    point_t big, small;
+    point_t l1 = layout.line1_pos;
+#if CONFIG_SCREEN_HEIGHT > 127
+    l1.y += 2;
+#endif
+    _ui_mdLines(&big, &small);
+
+    struct mdPiece p[4];
+    size_t n = 0;
+    snprintf(p[n].text, sizeof(p[n].text), ns.control ? "NXDN CC" : "NXDN");
+    p[n++].color = mdMuted;
+    if (ns.nRecent > 0) {
+        char age[16];
+        if (ns.recent[0].call.ids)
+            _ui_nxdnUnit(p[n].text, sizeof(p[n].text), ns.recent[0].call.src);
+        else
+            snprintf(p[n].text, sizeof(p[n].text), "Voice");
+        p[n++].color = mdGroup;
+        _ui_mdAge(age, sizeof(age), now - ns.recent[0].last);
+        snprintf(p[n].text, sizeof(p[n].text), "%s ago", age);
+        p[n++].color = mdMuted;
+    } else if (ns.locked) {
+        snprintf(p[n].text, sizeof(p[n].text), "Carrier");
+        p[n++].color = mdMuted;
+    }
+    if (ns.locked && ns.ranKnown) {
+        snprintf(p[n].text, sizeof(p[n].text), "RAN %u", ns.ran);
+        p[n++].color = mdPlace;
+    }
+    n = _ui_mdFitHeard(p, n);
+    _ui_mdPieces(l1, FONT_SIZE_6PT, p, n);
+
+    uint32_t hz = (ns.tunedHz != 0) ? ns.tunedHz :
+                                      last_state.channel.rx_frequency;
+    _ui_mdFreq(freq, sizeof(freq), hz);
+
+    if (memory)
+        _ui_mdBigLine(big, FONT_SIZE_16PT, 0, NULL, color_white,
+                      last_state.channel.name, color_white);
+    else
+        _ui_mdBigFreq(big, hz, color_white);
+
+    if (_ui_mdScanText(ui_state, memory, text, sizeof(text))) {
+        _ui_mdSmallLine(small, yellow_fab413, text);
+    } else if (memory) {
+        snprintf(text, sizeof(text), "Ch %u  %s", last_state.channel_number,
+                 freq);
+        _ui_mdSmallLine(small, mdMuted, text);
+    } else if (!ns.locked) {
+        gfx_print(small, layout.line4_font, TEXT_ALIGN_CENTER, mdMuted,
+                  "listening");
+    }
+
+    _ui_drawNxdnMeter(&ns);
+}
+#endif /* CONFIG_NXDN_RX */
 
 /**
  * Recent DMR calls, newest first: who was called, the talking radio, the
@@ -1386,209 +1764,14 @@ void _ui_drawDmrRecent(ui_state_t *ui_state)
 #endif /* CONFIG_UI_FM_SCREEN || CONFIG_DMR_RX */
 
 #ifdef UI_CALL_HISTORY
-/** @return the number of transmissions kept of a mode */
+/** @return the number of calls saved of a mode (Menu > Saved calls) */
 int _ui_historyCount(uint8_t mode)
 {
-    struct replayInfo r;
+    struct callStoreInfo ci;
     int n = 0;
-    for (uint8_t i = 1; replay_info(i, &r); i++)
-        if (r.tag.mode == mode)
+    for (uint16_t i = 0; callStore_info(i, &ci); i++)
+        if (callStore_mode(&ci) == mode)
             n++;
     return n;
-}
-
-/**
- * @return the replay index (1 the last) of the n-th transmission of a mode,
- * newest first, or 0
- */
-uint8_t _ui_historyAt(uint8_t mode, uint8_t n)
-{
-    struct replayInfo r;
-    uint8_t seen = 0;
-    for (uint8_t i = 1; replay_info(i, &r); i++) {
-        if (r.tag.mode != mode)
-            continue;
-        if (seen++ == n)
-            return i;
-    }
-    return 0;
-}
-
-/** @return the place of a transmission in its mode's list (0 the newest) */
-uint8_t _ui_historyPlace(uint8_t mode, uint8_t index)
-{
-    struct replayInfo r;
-    uint8_t place = 0;
-    for (uint8_t i = 1; i < index && replay_info(i, &r); i++)
-        if (r.tag.mode == mode)
-            place++;
-    return place;
-}
-
-/** Who a transmission was: the DMR caller and the called, the channel... */
-static void _ui_historyWho(char *buf, size_t len, const struct replayInfo *r)
-{
-    const struct replayTag *t = &r->tag;
-    char freq[16];
-
-    _ui_mdFreq(freq, sizeof(freq), t->hz);
-    if (t->mode == OPMODE_DMR && t->ids) {
-        char src[24], dst[24];
-        _ui_mdId(src, sizeof(src), t->src);
-        _ui_mdId(dst, sizeof(dst), t->dst);
-        snprintf(buf, len, "%s > %s%s", src, t->group ? "" : "to ", dst);
-    } else if (t->mode == OPMODE_M17 && t->from[0] != '\0') {
-        snprintf(buf, len, "%s > %s", t->from,
-                 (t->to[0] != '\0') ? t->to : "ALL");
-    } else if (t->channel[0] != '\0') {
-        snprintf(buf, len, "%s", t->channel);
-    } else if (t->hz != 0) {
-        snprintf(buf, len, "%s", freq);
-    } else {
-        snprintf(buf, len, "Received");
-    }
-}
-
-/** The mode of a transmission, as shown */
-static const char *_ui_historyMode(uint8_t mode)
-{
-    switch (mode) {
-        case OPMODE_FM:
-            return "FM";
-        case OPMODE_DMR:
-            return "DMR";
-        case OPMODE_M17:
-            return "M17";
-        case OPMODE_TETRA:
-            return "TETRA";
-        default:
-            return "";
-    }
-}
-
-void _ui_drawCallHistory(ui_state_t *ui_state)
-{
-    long long now = getTick();
-    struct replayStatus rs;
-    uint8_t mode = ui_state->history_mode;
-    int count = _ui_historyCount(mode);
-
-    replay_get(&rs);
-    gfx_clearScreen();
-    /* The mode's calls; * and # go to the other modes' */
-    gfx_print(layout.top_pos, layout.top_font, TEXT_ALIGN_CENTER, color_white,
-              "< %s calls >", _ui_historyMode(mode));
-
-    if (count == 0) {
-        gfx_print(layout.line3_pos, layout.line3_font, TEXT_ALIGN_CENTER,
-                  mdMuted, "Nothing heard yet");
-        return;
-    }
-
-    /* Two lines a transmission, the one picked on top, highlighted */
-    uint16_t h = gfx_getFontHeight(FONT_SIZE_8PT);
-    uint16_t hs = gfx_getFontHeight(FONT_SIZE_6PT);
-    uint16_t row = h + hs + 6;
-    uint8_t first = (ui_state->menu_selected < count) ?
-                        ui_state->menu_selected :
-                        (uint8_t)(count - 1);
-    point_t pos = { layout.horizontal_pad, (uint16_t)(layout.top_h + h + 4) };
-
-    for (uint8_t i = first; i < count; i++) {
-        if (pos.y + hs + 2 > CONFIG_SCREEN_HEIGHT)
-            break;
-        struct replayInfo r;
-        uint8_t index = _ui_historyAt(mode, i);
-        if (index == 0 || !replay_info(index, &r))
-            break;
-        char who[40], age[16], line[48];
-
-        if (i == first) {
-            point_t bar = { 0, (uint16_t)(pos.y - h - 2) };
-            gfx_drawRect(bar, CONFIG_SCREEN_WIDTH, row + 4, mdTrack, true);
-        }
-        bool playing = rs.playing && rs.index == index;
-        _ui_historyWho(who, sizeof(who), &r);
-        _ui_mdAge(age, sizeof(age), now - r.start);
-        gfx_print(pos, FONT_SIZE_8PT, TEXT_ALIGN_LEFT,
-                  playing ? mdVoice : mdGroup, "%s", who);
-        gfx_print(pos, FONT_SIZE_6PT, TEXT_ALIGN_RIGHT, mdMuted, "%s", age);
-
-        point_t sub = { pos.x, (uint16_t)(pos.y + hs + 3) };
-        snprintf(line, sizeof(line), "%s  %us%s%s", _ui_historyMode(r.tag.mode),
-                 r.seconds, r.whole ? "" : " (cut)",
-                 playing ? "  playing" : "");
-        gfx_print(sub, FONT_SIZE_6PT, TEXT_ALIGN_LEFT, mdMuted, "%s", line);
-        pos.y += row;
-    }
-}
-
-void _ui_drawCallHistoryDetail(ui_state_t *ui_state)
-{
-    long long now = getTick();
-    struct replayStatus rs;
-    struct replayInfo r;
-    char text[48], freq[16];
-
-    replay_get(&rs);
-    gfx_clearScreen();
-    gfx_print(layout.top_pos, layout.top_font, TEXT_ALIGN_CENTER, color_white,
-              "%s call", _ui_historyMode(ui_state->history_mode));
-    if (!replay_info(ui_state->history_index, &r)) {
-        gfx_print(layout.line3_pos, layout.line3_font, TEXT_ALIGN_CENTER,
-                  mdMuted, "No longer kept");
-        return;
-    }
-
-    point_t l1 = layout.line1_pos, l2 = layout.line2_pos;
-    point_t l3 = layout.line3_pos, l4 = layout.line4_pos;
-    const struct replayTag *t = &r.tag;
-
-    /* Line 1: who, large; line 2: where */
-    if (t->mode == OPMODE_DMR && t->ids) {
-        char src[24], dst[24];
-        _ui_mdId(src, sizeof(src), t->src);
-        _ui_mdId(dst, sizeof(dst), t->dst);
-        _ui_mdBigLine(l1, FONT_SIZE_12PT, 0, NULL, mdGroup, src, mdGroup);
-        snprintf(text, sizeof(text), "%s %s", t->group ? "TG" : "to", dst);
-        gfx_print(l2, layout.line2_font, TEXT_ALIGN_CENTER, color_white, "%s",
-                  text);
-    } else if (t->mode == OPMODE_M17 && t->from[0] != '\0') {
-        _ui_mdBigLine(l1, FONT_SIZE_12PT, 0, NULL, mdGroup, t->from, mdGroup);
-        gfx_print(l2, layout.line2_font, TEXT_ALIGN_CENTER, color_white,
-                  "to %s", (t->to[0] != '\0') ? t->to : "ALL");
-    } else {
-        _ui_historyWho(text, sizeof(text), &r);
-        _ui_mdBigLine(l1, FONT_SIZE_12PT, 0, NULL, mdGroup, text, mdGroup);
-        gfx_print(l2, layout.line2_font, TEXT_ALIGN_CENTER, color_white, "%s",
-                  _ui_historyMode(t->mode));
-    }
-
-    /* Line 3: where (the channel, else the frequency) and when */
-    struct mdPiece p[2];
-    char age[16];
-    _ui_mdFreq(freq, sizeof(freq), t->hz);
-    _ui_mdAge(age, sizeof(age), now - r.start);
-    snprintf(p[0].text, sizeof(p[0].text), "%s",
-             (t->mode == OPMODE_DMR && t->ids && t->channel[0] != '\0') ?
-                 t->channel :
-                 freq);
-    p[0].color = mdPlace;
-    snprintf(p[1].text, sizeof(p[1].text), "%s", age);
-    p[1].color = mdMuted;
-    _ui_mdPieces(l3, FONT_SIZE_8PT, p, 2);
-
-    /* Line 4: playing it, or its length */
-    bool playing = rs.playing && rs.index == ui_state->history_index;
-    char played[12], length[12];
-    _ui_mdDuration(played, sizeof(played), (long long)rs.played * 1000);
-    _ui_mdDuration(length, sizeof(length), (long long)r.seconds * 1000);
-    if (playing)
-        snprintf(text, sizeof(text), "Playing %s / %s", played, length);
-    else
-        snprintf(text, sizeof(text), "%s%s  Enter: play", length,
-                 r.whole ? "" : " cut");
-    gfx_print(l4, FONT_SIZE_8PT, TEXT_ALIGN_CENTER, playing ? mdVoice : mdMuted,
-              "%s", text);
 }
 #endif /* UI_CALL_HISTORY */
