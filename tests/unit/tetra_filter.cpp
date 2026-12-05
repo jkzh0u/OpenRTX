@@ -122,3 +122,31 @@ TEST_CASE("TETRA filter passes short messages by either party",
     REQUIRE(tetraFilter_sds(&f, UNKNOWN, TRANSIT_CONTROL));
     REQUIRE_FALSE(tetraFilter_sds(&f, RUN_112, LINE1_CALLS));
 }
+
+TEST_CASE("TETRA filter holds back a call stopped on the keypad until it ends",
+          "[tetra][filter]")
+{
+    for (size_t selection : { ALL, LINE1 }) {
+        tetraFilter f;
+        tetraFilter_init(&f);
+        tetraFilter_select(&f, selection);
+
+        // A Line 1 call heard, then red: neither it nor its traffic, even
+        // followed, gets through
+        REQUIRE(tetraFilter_call(&f, 1, LINE1_CALLS, 0, false));
+        tetraFilter_skip(&f, 1);
+        REQUIRE_FALSE(tetraFilter_passes(&f, 1));
+        REQUIRE_FALSE(tetraFilter_traffic(&f, 1, RUN_112, false));
+        REQUIRE_FALSE(tetraFilter_traffic(&f, 1, RUN_112, true));
+        REQUIRE_FALSE(tetraFilter_call(&f, 1, LINE1_CALLS, RUN_112, false));
+
+        // Another call goes on as before
+        REQUIRE(tetraFilter_call(&f, 2, LINE1_CALLS, 0, false));
+        REQUIRE(tetraFilter_traffic(&f, 2, RUN_112, false));
+
+        // Released: the same identifier is a new call, heard again
+        REQUIRE_FALSE(tetraFilter_call(&f, 1, LINE1_CALLS, 0, true));
+        REQUIRE(tetraFilter_call(&f, 1, LINE1_CALLS, 0, false));
+        REQUIRE(tetraFilter_passes(&f, 1));
+    }
+}

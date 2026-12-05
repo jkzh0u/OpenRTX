@@ -10,6 +10,7 @@
 #include "protocols/TETRA/TetraIds.h"
 #include "protocols/TETRA/TetraLog.h"
 #include "protocols/TETRA/TetraLogEvents.h"
+#include "protocols/TETRA/TetraSds.h"
 
 /* Network time: logged at the first broadcast, then this often, ms */
 #define TIME_EVERY_MS (10 * 60 * 1000)
@@ -270,8 +271,18 @@ static void onSds(long long now, const struct tetra_sds *s, bool passed)
     } else if (s->type == TETRA_SDS_UDD4) {
         struct tetra_sds_text t;
         char utf8[96];
+        uint8_t hdr[TETRA_SDS_VENDOR_HEADER];
         bool parsed = tetra_sds_parse_text(s, &t) == 0;
+        bool header = parsed && tetraSds_skipHeader(&t, hdr);
         int len = parsed ? tetra_sds_text_utf8(&t, utf8, sizeof(utf8)) : -1;
+        if (len > 0)
+            tetraSds_trim(utf8);
+        /* The header skipped, kept in the log to check what it is */
+        char hdrText[3 * TETRA_SDS_VENDOR_HEADER + 12] = "";
+        if (header)
+            snprintf(hdrText, sizeof(hdrText),
+                     " (header %02x %02x %02x %02x %02x %02x)", hdr[0], hdr[1],
+                     hdr[2], hdr[3], hdr[4], hdr[5]);
         if (len > 0 && printable(utf8)) {
             /* Printable ASCII only, for any terminal */
             size_t n = 0;
@@ -283,6 +294,7 @@ static void onSds(long long now, const struct tetra_sds *s, bool passed)
                               '?';
             text[n++] = '"';
             text[n] = '\0';
+            snprintf(text + n, sizeof(text) - n, "%s", hdrText);
         } else if (parsed) {
             /* Binary in a text message (a NUL, control bytes): the bytes */
             int n = snprintf(text, sizeof(text),

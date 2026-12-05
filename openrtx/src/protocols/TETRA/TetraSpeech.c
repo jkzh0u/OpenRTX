@@ -21,6 +21,7 @@
 #include "rtx/rtx.h"
 #include "core/replay.h"
 #include "protocols/TETRA/TetraCallRec.h"
+#include "protocols/TETRA/TetraIds.h"
 #include "protocols/TETRA/TetraStatus.h"
 
 #define QUEUE_FRAMES 16     /* 480 ms */
@@ -116,6 +117,42 @@ static bool pop(struct frame *f)
 /**
  * Play queued speech until a second of silence, then release the speaker.
  */
+#ifdef CONFIG_REPLAY
+/**
+ * The call speaking, for the call history: told to the replay when its
+ * talkgroup or talker changes. From the playback thread only.
+ */
+static void tagCall(void)
+{
+    static bool tagged;
+    static uint32_t lastDst, lastTalker;
+    uint16_t callId, la;
+    uint32_t dst, talker;
+    bool group;
+
+    if (!tetraStatus_callNow(&callId, &dst, &talker, &group, &la))
+        return;
+    if (tagged && dst == lastDst && talker == lastTalker)
+        return;
+    tagged = true;
+    lastDst = dst;
+    lastTalker = talker;
+
+    struct replayTag tag;
+    memset(&tag, 0, sizeof(tag));
+    tag.mode = OPMODE_TETRA;
+    tag.hz = tetraStatus_cellFreq();
+    const char *place = tetraIds_laName(la);
+    if (place != NULL)
+        strncpy(tag.channel, place, sizeof(tag.channel) - 1);
+    tag.ids = (dst != 0) || (talker != 0);
+    tag.group = group;
+    tag.src = talker;
+    tag.dst = dst;
+    replay_setTag(&tag);
+}
+#endif
+
 static void playBurst(void)
 {
     playBursts++;
@@ -171,6 +208,7 @@ static void playBurst(void)
             oa_dec_frame(&decoder, f.bits, f.bfi, out);
 #ifdef CONFIG_REPLAY
             /* The speech, before any alert is mixed in */
+            tagCall();
             replay_record(OPMODE_TETRA, out, OA_FRAME_SAMPLES);
 #endif
             playFrames++;
@@ -304,6 +342,15 @@ void tetraSpeech_follow(uint8_t tn)
     pthread_mutex_unlock(&queueMutex);
 }
 
+void tetraSpeech_drop(void)
+{
+    if (!running)
+        return;
+    pthread_mutex_lock(&queueMutex);
+    queueHead = queueCount = 0;
+    pthread_mutex_unlock(&queueMutex);
+}
+
 void tetraSpeech_alert(void)
 {
     alertFrames = ALERT_FRAMES;
@@ -368,6 +415,10 @@ void tetraSpeech_traffic(const struct tetra_traffic *t)
 void tetraSpeech_follow(uint8_t tn)
 {
     (void)tn;
+}
+
+void tetraSpeech_drop(void)
+{
 }
 
 void tetraSpeech_alert(void)

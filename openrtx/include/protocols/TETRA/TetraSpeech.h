@@ -54,6 +54,12 @@ void tetraSpeech_traffic(const struct tetra_traffic *t);
 void tetraSpeech_follow(uint8_t tn);
 
 /**
+ * Drop the speech queued, at once: the call was stopped (red). Call from
+ * the receiver's thread.
+ */
+void tetraSpeech_drop(void);
+
+/**
  * Sound an alert on the speaker: three short beeps, over any speech. Call
  * from any thread.
  */

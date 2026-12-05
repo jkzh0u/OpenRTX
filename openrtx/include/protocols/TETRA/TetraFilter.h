@@ -34,6 +34,7 @@ extern "C" {
 struct tetraFilterCall {
     bool used;
     bool pass;
+    bool skipped; /**< Stopped on the keypad: held back until it ends */
     uint16_t callId;
     uint32_t dst;
     uint32_t src;
@@ -102,6 +103,15 @@ bool tetraFilter_sds(const struct tetraFilter *f, uint32_t src, uint32_t dst);
  * @return true if the call gets through.
  */
 bool tetraFilter_passes(const struct tetraFilter *f, uint16_t callId);
+
+/**
+ * Hold a call back until it is released, whatever the filter (red pressed
+ * during it).
+ *
+ * @param f: filter state.
+ * @param callId: call identifier.
+ */
+void tetraFilter_skip(struct tetraFilter *f, uint16_t callId);
 
 #ifdef __cplusplus
 }

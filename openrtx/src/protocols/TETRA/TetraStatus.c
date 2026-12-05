@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: GPL-3.0-or-later
  */
 
+#include "protocols/TETRA/TetraSds.h"
 #include <pthread.h>
 #include <stdio.h>
 #include <string.h>
@@ -104,14 +105,17 @@ static void onSds(const struct tetra_sds *s)
         snprintf(text, sizeof(text), "Status %u", s->status);
     } else if (s->type == TETRA_SDS_UDD4) {
         struct tetra_sds_text t;
-        if (tetra_sds_parse_text(s, &t) == 0
-            && tetra_sds_text_utf8(&t, text, sizeof(text)) < 0)
-            text[0] = '\0';
+        if (tetra_sds_parse_text(s, &t) == 0) {
+            tetraSds_skipHeader(&t, NULL);
+            if (tetra_sds_text_utf8(&t, text, sizeof(text)) < 0)
+                text[0] = '\0';
+        }
     }
     if (text[0] == '\0')
         return; /* Location reports and binary data are not shown */
 
     toAscii(status.sds, sizeof(status.sds), text);
+    tetraSds_trim(status.sds);
     status.sdsSrc = s->src_ssi;
     status.sdsTime = getTick();
 
@@ -119,6 +123,7 @@ static void onSds(const struct tetra_sds *s)
      * from the same sender soon after counts as a repeat */
     char full[sizeof(messages[0].text)];
     toAscii(full, sizeof(full), text);
+    tetraSds_trim(full);
     struct tetraMessage *last =
         &messages[(msgNext + TETRA_MESSAGES_KEPT - 1) % TETRA_MESSAGES_KEPT];
     if (msgCount > 0 && last->src == s->src_ssi && strcmp(last->text, full) == 0
@@ -351,14 +356,31 @@ void tetraStatus_onEvent(void *user, const struct tetra_event *ev)
 
     (void)user;
 
+    const bool dmo = ev->mode == TETRA_MODE_DMO;
     pthread_mutex_lock(&statusMutex);
     switch (ev->type) {
-        case TETRA_EV_SYNC:
+        case TETRA_EV_SYNC: {
+            /* Not the other mode's receiver giving up */
+            if (!ev->u.sync.locked && status.dmo != dmo)
+                break;
+            bool wasDmo = status.dmo;
             status.sync = ev->u.sync.locked;
-            if (!status.sync) {
+            status.dmo = status.sync && dmo;
+            status.relay = 0;
+            status.dmoMni = 0;
+            /* Lost, or the other mode now: the call was the last one's */
+            if (!status.sync || status.dmo != wasDmo) {
                 status.call = false;
+                status.talker = 0;
                 tetraFocus_init(&focus);
             }
+            break;
+        }
+
+        case TETRA_EV_PRESENCE:
+            status.relay = ev->u.presence.comm;
+            status.relayAddr = ev->u.presence.relay_addr;
+            status.dmoMni = ev->u.presence.mni;
             break;
 
         case TETRA_EV_CELL: {
@@ -388,6 +410,11 @@ void tetraStatus_onEvent(void *user, const struct tetra_event *ev)
         }
 
         case TETRA_EV_CALL:
+            if (dmo) {
+                status.relay = ev->u.call.comm;
+                status.relayAddr = ev->u.call.relay_addr;
+                status.dmoMni = ev->u.call.mni;
+            }
             onCall(&ev->u.call);
             break;
 
@@ -428,7 +455,8 @@ void tetraStatus_reset(void)
 void tetraStatus_lostSync(bool overrun)
 {
     pthread_mutex_lock(&statusMutex);
-    status.sync = false;
+    if (!status.dmo || overrun)
+        status.sync = status.dmo = false;
     status.resyncs++;
     if (overrun)
         status.overruns++;
@@ -504,6 +532,18 @@ void tetraStatus_requestSearch(void)
 uint8_t tetraStatus_searchRequests(void)
 {
     return searchRequests;
+}
+
+static volatile uint8_t skipRequests;
+
+void tetraStatus_requestSkip(void)
+{
+    skipRequests++;
+}
+
+uint8_t tetraStatus_skipRequests(void)
+{
+    return skipRequests;
 }
 
 bool tetraStatus_sync(void)

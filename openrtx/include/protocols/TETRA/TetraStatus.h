@@ -42,7 +42,11 @@ struct tetraStatusMeasured {
  * thread, read with tetra_getStatus().
  */
 struct tetraStatus {
-    bool sync;             /**< Locked to a TMO downlink */
+    bool sync;             /**< Locked to a TMO downlink or a DMO channel */
+    bool dmo;              /**< Direct mode: the cell is not valid */
+    uint8_t relay;         /**< DMO: enum tetra_dmo_comm, 0 = no relay */
+    uint16_t relayAddr;    /**< DMO: repeater or gateway address */
+    uint32_t dmoMni;       /**< DMO: MCC << 14 | MNC, 0 if unknown */
     bool cell;             /**< Fields below up to dlFreq are valid */
     uint16_t mcc;          /**< Mobile country code */
     uint16_t mnc;          /**< Mobile network code */
@@ -241,7 +245,18 @@ void tetraStatus_requestSearch(void);
 uint8_t tetraStatus_searchRequests(void);
 
 /**
- * @return true while locked to a TMO downlink.
+ * Ask the receiver to stop playing and showing the call on, until it ends.
+ * Called by the UI (red during a call).
+ */
+void tetraStatus_requestSkip(void);
+
+/**
+ * @return a number that changes with every skip request.
+ */
+uint8_t tetraStatus_skipRequests(void);
+
+/**
+ * @return true while locked to a TMO downlink or a DMO channel.
  */
 bool tetraStatus_sync(void);
 
@@ -271,6 +286,10 @@ struct tetraDiag {
     unsigned phaseErr;   /**< RMS phase error, % of pi/4 */
     int carrierHz;       /**< Carrier offset */
     int clockPpm;        /**< Sample clock offset */
+    bool dmoLocked;      /**< libtetra DMO lock */
+    uint32_t dmoBursts;  /**< DMO: bursts demodulated, noise included */
+    uint32_t dmoGood;    /**< DMO: clear bursts */
+    uint32_t updateMax;  /**< Longest processing of a 30 ms block, ms */
     bool eqSeed;         /**< Equalizer started from the measured taps */
     float eq[9];         /**< Equalizer taps */
 };
