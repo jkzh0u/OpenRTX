@@ -175,6 +175,7 @@ if(C62_TETRA)
   target_sources(app PRIVATE
     ${OPENRTX_ROOT}/openrtx/src/protocols/TETRA/TetraActivity.c
     ${OPENRTX_ROOT}/openrtx/src/protocols/TETRA/TetraCalls.c
+    ${OPENRTX_ROOT}/openrtx/src/protocols/TETRA/TetraBurst.c
     ${OPENRTX_ROOT}/openrtx/src/protocols/TETRA/TetraDemod.c
     ${OPENRTX_ROOT}/openrtx/src/protocols/TETRA/TetraFilter.c
     ${OPENRTX_ROOT}/openrtx/src/protocols/TETRA/TetraFocus.c
