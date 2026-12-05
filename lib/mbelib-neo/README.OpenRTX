@@ -35,3 +35,10 @@ Changes for OpenRTX, marked "OpenRTX" in the sources:
   call progress): the tone detector, in double precision, kept the encoder
   behind real time on the C62. Every frame is coded as speech.
 - include/mbelib-neo/version.h: made from version.h.in.
+- openrtx_float.h (new), included before each source but PFFFT's (the
+  C62's CMakeLists.txt), with -fsingle-precision-constant: the library in
+  single precision, every double a float and the double maths functions
+  their float twins. On the C62's single-precision FPU the doubles ran in
+  software, about 70% of the decoder's time (10 ms a frame). The speech
+  differs from DVSI's parity in the last bits only: 75 to 80 dB SNR against
+  the double decoder on the same frames, at most 10 in 24000.

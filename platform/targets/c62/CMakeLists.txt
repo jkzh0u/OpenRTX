@@ -304,12 +304,28 @@ if(C62_DMR)
           ${MBELIB_NEO}/src/core/mbe_tone_detect.c
           ${MBELIB_NEO}/src/core/mbe_tone_fit.c)
     endif()
+    # In single precision (openrtx_float.h): its doubles ran in software on
+    # the single-precision FPU, 70% of the decoder's time. Not PFFFT, which
+    # takes long double for its twiddles, once, and has no doubles to share
+    set(MBELIB_DOUBLE_SOURCES
+        ${MBELIB_NEO}/pffft/src/pffft.c
+        ${MBELIB_NEO}/pffft/src/pffft_common.c
+        ${MBELIB_NEO}/openrtx_alloc.c)
+    set(MBELIB_FLOAT_SOURCES ${MBELIB_SOURCES})
+    list(REMOVE_ITEM MBELIB_FLOAT_SOURCES ${MBELIB_DOUBLE_SOURCES})
+    set_source_files_properties(${MBELIB_FLOAT_SOURCES} PROPERTIES
+      COMPILE_OPTIONS
+        "-include;${MBELIB_NEO}/openrtx_float.h;-fsingle-precision-constant")
     # A library of its own, so that its options apply to its sources only;
     # with the Zephyr compiler flags, as libtetra
     add_library(mbelib_neo STATIC ${MBELIB_SOURCES})
     target_compile_options(mbelib_neo PRIVATE
       $<TARGET_PROPERTY:zephyr_interface,INTERFACE_COMPILE_OPTIONS>
-      -O2 -w -include ${MBELIB_NEO}/openrtx_alloc.h)
+      -O2 -w -include ${MBELIB_NEO}/openrtx_alloc.h
+      # Speed on the C62 (11 ms a frame before): fused multiply-adds, which
+      # -std=c99 (ISO) leaves off, and sqrtf() as the FPU's instruction
+      # rather than a call that sets errno; the last bits of rounding change
+      -ffp-contract=fast -fno-math-errno)
     target_compile_definitions(mbelib_neo PRIVATE
       $<TARGET_PROPERTY:zephyr_interface,INTERFACE_COMPILE_DEFINITIONS>
       MBE_OPENRTX MBE_STATIC PFFFT_STATIC_DEFINE PFFFT_SIMD_DISABLE=1)
