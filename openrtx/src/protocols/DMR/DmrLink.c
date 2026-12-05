@@ -93,6 +93,27 @@ static void resetState(struct dmrLink *l)
     l->lastSlot = 0;
 }
 
+/*
+ * A new lock after calls were held: the calls keep their talkgroup, talker
+ * and voice state; only their burst indices (which restart with the lock)
+ * and the timeslot phase are relearnt.
+ */
+static void restartIndices(struct dmrLink *l)
+{
+    for (int i = 0; i < 2; i++) {
+        struct dmrLinkSlot *s = &l->slot[i];
+        if (s->active || s->voice) {
+            s->lastActive = 0;
+            s->lastVoice = 0;
+        } else {
+            memset(s, 0, sizeof(*s));
+        }
+    }
+    l->phaseKnown = false;
+    l->phaseMisses = 0;
+    l->lastSlot = 0;
+}
+
 void dmrLink_init(struct dmrLink *l, dmrLinkEventFn onEvent, void *user)
 {
     memset(l, 0, sizeof(*l));
@@ -106,6 +127,8 @@ void dmrLink_reset(struct dmrLink *l)
     endAll(l);
     resetState(l);
     dmrDemod_reset(&l->demod);
+    l->held = false;
+    l->keepCalls = false;
     if (l->locked) {
         struct dmrEvent ev;
         memset(&ev, 0, sizeof(ev));
@@ -463,9 +486,14 @@ void dmrLink_burst(void *link, const struct dmrBurst *b)
 {
     struct dmrLink *l = (struct dmrLink *)link;
 
-    /* Burst indices restart with each lock */
-    if (b->index == 0)
-        resetState(l);
+    /* Burst indices restart with each lock: calls held over it are kept */
+    if (b->index == 0) {
+        if (l->keepCalls)
+            restartIndices(l);
+        else
+            resetState(l);
+        l->keepCalls = false;
+    }
     l->lastIndex = b->index;
     l->error = (l->error == 0) ? b->error : 0.8f * l->error + 0.2f * b->error;
     if (b->sync != DMR_SYNC_NONE) {
@@ -494,6 +522,12 @@ void dmrLink_burst(void *link, const struct dmrBurst *b)
         if (s->active)
             s->lastActive = b->index;
         voiceEvent(l, b, s, slot);
+    } else if (s->voice && b->index - s->lastVoice == step
+               && b->error > DMR_LINK_VOICE_ERROR) {
+        /* No sync and only noise: the transmitter has stopped (its
+         * terminator missed). Not played: noise decodes as garbled speech */
+        s->voice = false;
+        l->badBursts++;
     } else if (s->voice && b->index - s->lastVoice == step) {
         /* No sync where voice goes on: B to F, or an A whose sync was
          * lost */
@@ -522,13 +556,37 @@ void dmrLink_process(struct dmrLink *l, const int16_t *samples, unsigned n)
 {
     dmrDemod_process(&l->demod, samples, n);
 
-    if (l->locked && !dmrDemod_locked(&l->demod)) {
+    if (dmrDemod_locked(&l->demod)) {
+        /* Sync again: the calls held go on (goodBurst reports the lock) */
+        l->held = false;
+        return;
+    }
+
+    if (l->held) {
+        /* Still no sync: the calls are ended once the hold has run out */
+        l->heldSamples += n;
+        if (l->heldSamples >= DMR_LINK_HOLD_SAMPLES) {
+            endAll(l);
+            resetState(l);
+            l->held = false;
+            l->keepCalls = false;
+        }
+        return;
+    }
+
+    if (l->locked) {
+        /*
+         * Sync lost in a call: report it, but keep the calls (their talkgroup
+         * and talker) for DMR_LINK_HOLD_SAMPLES, instead of ending them at
+         * once as before
+         */
         struct dmrEvent ev;
-        endAll(l);
-        resetState(l);
         memset(&ev, 0, sizeof(ev));
         ev.type = DMR_EV_LOCK;
         l->locked = false;
         emit(l, &ev);
+        l->held = true;
+        l->heldSamples = 0;
+        l->keepCalls = l->slot[0].active || l->slot[1].active;
     }
 }

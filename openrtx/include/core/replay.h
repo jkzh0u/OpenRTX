@@ -17,8 +17,9 @@ extern "C" {
 
 /*
  * Instant replay (CONFIG_REPLAY): the last REPLAY_SECONDS of what was
- * received, FM channel audio and TETRA speech, kept at 8 kHz, and played
- * again on request. A pause of REPLAY_GAP_MS starts a new transmission;
+ * received, FM channel audio and the digital modes' speech, kept at
+ * 8 kHz, and played again on request. A pause of REPLAY_GAP_MS starts a new
+ * transmission, and so does another talker named by replay_setTag();
  * the last REPLAY_TRANSMISSIONS are kept, the oldest cut as the memory
  * fills up. Playback has the lowest audio priority: anything received
  * takes the speaker back.
@@ -40,11 +41,12 @@ extern "C" {
 struct replayTag {
     uint8_t mode;     /**< enum opmode; 0: not said */
     uint32_t hz;      /**< Frequency received */
-    char channel[16]; /**< Channel name, empty in VFO mode */
-    bool ids;         /**< DMR: src, dst and group are known */
-    bool group;       /**< DMR: group call */
-    uint32_t src;     /**< DMR: who talked */
-    uint32_t dst;     /**< DMR: the talkgroup or radio called */
+    char channel[16]; /**< Channel name, empty in VFO mode; TETRA: the
+                           location area's name */
+    bool ids;         /**< DMR, NXDN, TETRA: src, dst and group known */
+    bool group;       /**< DMR, NXDN, TETRA: group call */
+    uint32_t src;     /**< DMR, NXDN, TETRA: who talked (TETRA: 0 unknown) */
+    uint32_t dst;     /**< DMR, NXDN, TETRA: the group or radio called */
     char from[10];    /**< M17: the source callsign */
     char to[10];      /**< M17: the destination callsign */
 };

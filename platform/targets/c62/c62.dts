@@ -287,15 +287,14 @@
 		 * TETRA/TetraCallStore.h), in what was the end of the channel
 		 * list partition
 		 */
+		/*
+		 * Saved calls: 896 kB. It takes the OEM factory_res1 area after it
+		 * (384 kB, which OpenRTX does not use); the backup made before
+		 * flashing has it, and factory_cal below stays where it is.
+		 */
 		call_store_partition: partition@2d0000 {
 			label = "call_store";
-			reg = <0x2d0000 0x80000>;
-		};
-
-		/* Factory resources left by the OEM firmware */
-		factory_res1: partition@350000 {
-			reg = <0x350000 0x60000>;
-			read-only;
+			reg = <0x2d0000 0xe0000>;
 		};
 
 		/* OEM settings and calibration journal, unique to each radio.

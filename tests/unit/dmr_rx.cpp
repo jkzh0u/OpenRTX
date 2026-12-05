@@ -578,6 +578,104 @@ TEST_CASE("DMR simplex call from a mobile", "[dmr][rx]")
     REQUIRE(e.src == 3027001);
 }
 
+/** A simplex call's bits: its header, some voice superframes, a terminator */
+static std::vector<uint8_t> simplexCall(const Lc &c, unsigned superframes,
+                                        bool header, bool terminator)
+{
+    Tx tx;
+    auto gap = [&] {
+        for (int i = 0; i < 144; i++) {
+            tx.bits.push_back(i & 1);
+            tx.bits.push_back(0);
+        }
+    };
+    if (header) {
+        for (int i = 0; i < 3; i++) {
+            tx.lcBurst(1, DMR_DT_VOICE_LC_HEADER, c, MS_VOICE);
+            tx.random(24);
+            gap();
+        }
+    }
+    for (unsigned f = 0; f < superframes; f++) {
+        for (int n = 0; n < 6; n++) {
+            tx.voice(1, c, n, MS_VOICE);
+            tx.random(24);
+            gap();
+        }
+    }
+    if (terminator) {
+        tx.lcBurst(1, DMR_DT_TERMINATOR_LC, c, MS_VOICE);
+        tx.random(24);
+    }
+    return tx.bits;
+}
+
+TEST_CASE("DMR call is held through a short fade, ended by a long one",
+          "[dmr][rx]")
+{
+    Lc c{ true, 99, 3027001, 0 };
+
+    SECTION("1.2 s fade: the call goes on with its names")
+    {
+        Rx rx;
+        rx.run(modulate(simplexCall(c, 2, true, false), 3000, 20, 6000, 300,
+                        300, false));
+        rx.run(modulate(std::vector<uint8_t>(), 48000 * 6 / 5, 0, 6000, 0, 3000,
+                        false));
+        rx.run(modulate(simplexCall(c, 1, false, true), 3000, 20, 6000, 300,
+                        300, false));
+
+        REQUIRE(rx.calls(DMR_CALL_START).size() == 1);
+        dmrCall e = rx.ended();
+        REQUIRE(e.ids);
+        REQUIRE(e.dst == 99);
+        REQUIRE(e.src == 3027001);
+    }
+
+    SECTION("3 s fade: the call is over before the signal returns")
+    {
+        Rx rx;
+        rx.run(modulate(simplexCall(c, 2, true, false), 3000, 20, 6000, 300,
+                        300, false));
+        rx.run(modulate(std::vector<uint8_t>(), 48000 * 3, 0, 6000, 0, 3000,
+                        false));
+        REQUIRE(rx.calls(DMR_CALL_END).size() == 1);
+    }
+}
+
+TEST_CASE("DMR noise after a call cut off is not played as voice", "[dmr][rx]")
+{
+    /* The transmitter stops without a terminator: the flywheel goes on for
+     * a few bursts, and their noise must not reach the speech decoder */
+    Lc c{ true, 99, 3027001, 0 };
+    Rx rx;
+    rx.run(modulate(simplexCall(c, 2, true, false), 3000, 20, 6000, 300, 300,
+                    false));
+    /* The C62's discriminator with no carrier: in band and loud, its bursts
+     * 0.85 to 1.2 of the outer level from the ideal symbols. Random levels
+     * at the symbol rate, shaped as the symbols, three times the outer */
+    std::mt19937 rng(7);
+    std::normal_distribution<double> gauss(0.0, 1.0);
+    std::vector<double> lv(4800 + 12);
+    for (auto &v : lv)
+        v = 18000.0 * gauss(rng);
+    std::vector<int16_t> tail(48000);
+    for (size_t n = 0; n < tail.size(); n++) {
+        double t = (double)n / 10.0, v = 0;
+        for (long k = (long)t - 5; k <= (long)t + 5; k++) {
+            if (k >= 0)
+                v += lv[(size_t)k] * rrcPulse(t - (double)k);
+        }
+        tail[n] = (int16_t)std::max(-32768.0, std::min(32767.0, v));
+    }
+    rx.run(tail);
+
+    size_t voice = 0;
+    for (const auto &e : rx.events)
+        voice += (e.type == DMR_EV_VOICE);
+    REQUIRE(voice == 12);
+}
+
 TEST_CASE("DMR noise alone does not lock", "[dmr][rx]")
 {
     std::vector<uint8_t> none;
@@ -599,25 +697,31 @@ TEST_CASE("DMR status filters and recent calls", "[dmr][status]")
     c.colourCode = 1;
     c.ids = true;
     c.group = true;
-    c.dst = 3020;
-    c.src = 3021234;
+    /* IDs no other test uses: the recent calls stay across a reset (they
+     * are history), so other tests' calls may be there before */
+    c.dst = 3099;
+    c.src = 3099991;
 
     dmrStatus_setFilter(DMR_SLOTS_BOTH, 0);
     dmrStatus_reset(446000000);
+    dmrStatus st;
+    dmr_getStatus(&st);
+    const unsigned expected = std::min<unsigned>(st.nRecent + 1u,
+                                                 DMR_STATUS_RECENT);
     ev.u.call.what = DMR_CALL_START;
     REQUIRE(dmrStatus_onEvent(&ev, 1000));
 
-    dmrStatus st;
     dmr_getStatus(&st);
     const dmrStatusCall *shown = dmr_shownCall(&st, 1500);
     REQUIRE(shown != nullptr);
-    REQUIRE(shown->call.dst == 3020);
+    REQUIRE(shown->call.dst == 3099);
     REQUIRE(shown->active);
 
     ev.u.call.what = DMR_CALL_END;
     dmrStatus_onEvent(&ev, 5000);
     dmr_getStatus(&st);
-    REQUIRE(st.nRecent == 1);
+    REQUIRE(st.nRecent == expected);
+    REQUIRE(st.recent[0].call.dst == 3099);
     REQUIRE(dmr_shownCall(&st, 6000) == &st.recent[0]);
     REQUIRE(dmr_shownCall(&st, 5000 + DMR_STATUS_HANG_MS) == nullptr);
 
@@ -627,7 +731,7 @@ TEST_CASE("DMR status filters and recent calls", "[dmr][status]")
     ev.u.call.what = DMR_CALL_END;
     dmrStatus_onEvent(&ev, 9500);
     dmr_getStatus(&st);
-    REQUIRE(st.nRecent == 1);
+    REQUIRE(st.nRecent == expected);
 
     /* Filters: timeslot 1 only, then colour code 2 only */
     dmrStatus_setFilter(DMR_SLOTS_1, 0);
@@ -644,6 +748,63 @@ TEST_CASE("DMR status filters and recent calls", "[dmr][status]")
     c.slot = 0;
     REQUIRE(dmrStatus_wanted(&c));
     dmrStatus_setFilter(DMR_SLOTS_BOTH, 0);
+}
+
+TEST_CASE("DMR call stopped on the keypad is hidden and silent until it ends",
+          "[dmr][status]")
+{
+    dmrStatus_setFilter(DMR_SLOTS_BOTH, 0);
+    dmrStatus_reset(446000000);
+
+    dmrEvent call;
+    memset(&call, 0, sizeof(call));
+    call.type = DMR_EV_CALL;
+    call.u.call.what = DMR_CALL_START;
+    call.u.call.call.slot = 1;
+    call.u.call.call.colourCode = 1;
+    call.u.call.call.ids = true;
+    call.u.call.call.dst = 3020;
+    call.u.call.call.src = 3021234;
+    REQUIRE(dmrStatus_onEvent(&call, 1000));
+
+    dmrEvent voice;
+    memset(&voice, 0, sizeof(voice));
+    voice.type = DMR_EV_VOICE;
+    voice.u.voice.slot = 1;
+    voice.u.voice.colourCode = 1;
+    REQUIRE(dmrStatus_onEvent(&voice, 1100));
+
+    // Red: no call shown, not even as just ended; in the recent calls
+    REQUIRE(dmrStatus_stopCall(1200));
+    dmrStatus st;
+    dmr_getStatus(&st);
+    REQUIRE(dmr_shownCall(&st, 1300) == nullptr);
+    REQUIRE(st.nRecent >= 1);
+    REQUIRE(st.recent[0].call.dst == 3020);
+
+    // Its speech and updates are held back, its end too
+    REQUIRE_FALSE(dmrStatus_onEvent(&voice, 1400));
+    call.u.call.what = DMR_CALL_UPDATE;
+    REQUIRE_FALSE(dmrStatus_onEvent(&call, 1500));
+    dmr_getStatus(&st);
+    REQUIRE(dmr_shownCall(&st, 1500) == nullptr);
+    call.u.call.what = DMR_CALL_END;
+    REQUIRE_FALSE(dmrStatus_onEvent(&call, 1600));
+
+    // The next call is heard
+    call.u.call.what = DMR_CALL_START;
+    REQUIRE(dmrStatus_onEvent(&call, 2000));
+    REQUIRE(dmrStatus_onEvent(&voice, 2100));
+    dmr_getStatus(&st);
+    REQUIRE(dmr_shownCall(&st, 2100) != nullptr);
+
+    // Ended but still shown: red hides it; then nothing is left to stop
+    call.u.call.what = DMR_CALL_END;
+    dmrStatus_onEvent(&call, 2200);
+    REQUIRE(dmrStatus_stopCall(2300));
+    dmr_getStatus(&st);
+    REQUIRE(dmr_shownCall(&st, 2300) == nullptr);
+    REQUIRE_FALSE(dmrStatus_stopCall(2400));
 }
 
 TEST_CASE("DMR voice burst to AMBE+2 frames", "[dmr][voice]")
@@ -729,6 +890,23 @@ TEST_CASE("DMR voice frames with each bit's reliability", "[dmr][voice]")
             }
 }
 
+TEST_CASE("AMBE+2 frame sent in one piece, as NXDN's", "[dmr][voice]")
+{
+    /* The first frame of a DMR burst is one piece too: the same frame */
+    std::mt19937 rng(17);
+    uint8_t bits[DMR_BURST_BITS], soft[DMR_BURST_BITS];
+    for (int i = 0; i < DMR_BURST_BITS; i++) {
+        bits[i] = (uint8_t)(rng() & 1);
+        soft[i] = (uint8_t)rng();
+    }
+    dmrAmbeSoftFrame burst[DMR_VOICE_FRAMES], one;
+    dmrVoice_softFrames(bits, soft, burst);
+    dmrVoice_softFrame(bits, soft, one);
+    REQUIRE(memcmp(burst[0], one, sizeof(one)) == 0);
+    dmrVoice_softFrame(&bits[192], &soft[192], one);
+    REQUIRE(memcmp(burst[2], one, sizeof(one)) == 0);
+}
+
 TEST_CASE("DMR demodulator: reliability of each bit", "[dmr][demod]")
 {
     /* Clean symbols are all sure; noise makes some of them guesses */
@@ -784,6 +962,178 @@ TEST_CASE("DMR demodulator: reliability of each bit", "[dmr][demod]")
         else
             REQUIRE(seen.weak > 0);
     }
+}
+
+TEST_CASE("DMR demodulator follows a DC drift within a burst", "[dmr][demod]")
+{
+    /*
+     * The C62's discriminator DC wanders within a burst (mostly below
+     * 200 Hz): a call with a 60 Hz wander of a quarter of the outer level
+     * must still come out with few speech bit errors (about 1%; 10% with
+     * the DC measured on the sync alone)
+     */
+    struct dmrTxCall call = { true, 37270, 37271 };
+    struct dmrMod mod;
+    dmrMod_init(&mod, 6000.0f);
+    std::vector<int16_t> samples;
+    int16_t period[DMR_MOD_PERIOD_SAMPLES];
+    uint8_t b[DMR_BURST_BITS], speech[216];
+    dmrTx_silence(speech);
+    for (int i = 0; i < 3; i++) {
+        dmrTx_lcBurst(b, 1, DMR_DT_VOICE_LC_HEADER, &call);
+        dmrMod_period(&mod, b, period);
+        samples.insert(samples.end(), period, period + DMR_MOD_PERIOD_SAMPLES);
+    }
+    for (int sf = 0; sf < 4; sf++) {
+        for (unsigned n = 0; n < 6; n++) {
+            dmrTx_voiceBurst(b, 1, n, &call, speech);
+            dmrMod_period(&mod, b, period);
+            samples.insert(samples.end(), period,
+                           period + DMR_MOD_PERIOD_SAMPLES);
+        }
+    }
+    for (size_t i = 0; i < samples.size(); i++) {
+        double v = samples[i] + 1500.0 * sin(2 * M_PI * 60.0 * i / 48000.0);
+        samples[i] = (int16_t)std::max(-32768.0, std::min(32767.0, v));
+    }
+
+    /* The speech bits of each voice burst received, against those sent */
+    struct Count {
+        uint8_t speech[216];
+        unsigned bursts = 0, errors = 0;
+    } count;
+    memcpy(count.speech, speech, sizeof(speech));
+    struct dmrLink link;
+    dmrLink_init(
+        &link,
+        [](void *u, const dmrEvent *ev) {
+            if (ev->type != DMR_EV_VOICE)
+                return;
+            Count *c = static_cast<Count *>(u);
+            c->bursts++;
+            for (int i = 0; i < 108; i++) {
+                c->errors += ev->u.voice.bits[i] != c->speech[i];
+                c->errors += ev->u.voice.bits[156 + i] != c->speech[108 + i];
+            }
+        },
+        &count);
+    for (size_t i = 0; i < samples.size(); i += 1440)
+        dmrLink_process(&link, &samples[i],
+                        (unsigned)std::min<size_t>(1440, samples.size() - i));
+
+    REQUIRE(count.bursts >= 18);
+    REQUIRE(count.errors * 100 <= count.bursts * 216 * 3); /* Under 3% */
+}
+
+TEST_CASE("DMR demodulator follows a DC that jumps from burst to burst",
+          "[dmr][demod]")
+{
+    /* A mobile keys its carrier for its own bursts only: each one starts
+     * after a gap, and the C62's discriminator gives it its own DC, up to
+     * half the outer level from the last sync's (seen on air) */
+    struct dmrTxCall call = { true, 37270, 37271 };
+    struct dmrMod mod;
+    dmrMod_init(&mod, 6000.0f);
+    std::vector<int16_t> samples;
+    std::vector<std::vector<uint8_t>> sent;
+    int16_t period[DMR_MOD_PERIOD_SAMPLES];
+    uint8_t b[DMR_BURST_BITS], speech[216];
+    std::mt19937 rng(11);
+    std::uniform_real_distribution<float> dc(-2700.0f, 2700.0f);
+    std::uniform_int_distribution<int> byte(0, 255);
+    auto add = [&](float offset) {
+        dmrMod_period(&mod, b, period);
+        for (int16_t v : period)
+            samples.push_back((int16_t)std::max(
+                -32768.0f, std::min(32767.0f, (float)v + offset)));
+    };
+    for (int i = 0; i < 3; i++) {
+        dmrTx_lcBurst(b, 1, DMR_DT_VOICE_LC_HEADER, &call);
+        add(0);
+    }
+    for (int sf = 0; sf < 4; sf++) {
+        for (unsigned n = 0; n < 6; n++) {
+            for (auto &x : speech)
+                x = (uint8_t)(byte(rng) & 1);
+            dmrTx_voiceBurst(b, 1, n, &call, speech);
+            sent.emplace_back(b, b + DMR_BURST_BITS);
+            add(n == 0 ? 0 : dc(rng));
+        }
+    }
+
+    struct Seen {
+        std::vector<std::vector<uint8_t>> voice;
+    } seen;
+    struct dmrLink link;
+    dmrLink_init(
+        &link,
+        [](void *u, const dmrEvent *ev) {
+            if (ev->type == DMR_EV_VOICE)
+                static_cast<Seen *>(u)->voice.emplace_back(
+                    ev->u.voice.bits, ev->u.voice.bits + DMR_BURST_BITS);
+        },
+        &seen);
+    for (size_t i = 0; i < samples.size(); i += 1440)
+        dmrLink_process(&link, &samples[i],
+                        (unsigned)std::min<size_t>(1440, samples.size() - i));
+
+    REQUIRE(seen.voice.size() == sent.size());
+    unsigned wrong = 0;
+    for (size_t i = 0; i < sent.size(); i++)
+        for (int k = 0; k < DMR_BURST_BITS; k++)
+            wrong += (seen.voice[i][k] != sent[i][k]);
+    REQUIRE(wrong < sent.size() * DMR_BURST_BITS / 100);
+}
+
+TEST_CASE("DMR simplex call rides over a sync lost to an error", "[dmr][demod]")
+{
+    /* One voice superframe's sync (its burst A) garbled: the lock and the
+     * speech go on through it */
+    struct dmrTxCall call = { true, 37270, 37271 };
+    struct dmrMod mod;
+    dmrMod_init(&mod, 6000.0f);
+    std::vector<int16_t> samples;
+    int16_t period[DMR_MOD_PERIOD_SAMPLES];
+    uint8_t b[DMR_BURST_BITS], speech[216];
+    dmrTx_silence(speech);
+    for (int i = 0; i < 3; i++) {
+        dmrTx_lcBurst(b, 1, DMR_DT_VOICE_LC_HEADER, &call);
+        dmrMod_period(&mod, b, period);
+        samples.insert(samples.end(), period, period + DMR_MOD_PERIOD_SAMPLES);
+    }
+    for (int sf = 0; sf < 5; sf++) {
+        for (unsigned n = 0; n < 6; n++) {
+            dmrTx_voiceBurst(b, 1, n, &call, speech);
+            if (sf == 2 && n == 0)
+                for (int i = 108; i < 156; i++)
+                    b[i] = (uint8_t)(i & 1); /* No sync there */
+            dmrMod_period(&mod, b, period);
+            samples.insert(samples.end(), period,
+                           period + DMR_MOD_PERIOD_SAMPLES);
+        }
+    }
+
+    struct Seen {
+        unsigned locks = 0, unlocks = 0, voice = 0;
+    } seen;
+    struct dmrLink link;
+    dmrLink_init(
+        &link,
+        [](void *u, const dmrEvent *ev) {
+            Seen *s = static_cast<Seen *>(u);
+            if (ev->type == DMR_EV_LOCK)
+                (ev->u.lock.locked ? s->locks : s->unlocks)++;
+            if (ev->type == DMR_EV_VOICE)
+                s->voice++;
+        },
+        &seen);
+    for (size_t i = 0; i < samples.size(); i += 1440)
+        dmrLink_process(&link, &samples[i],
+                        (unsigned)std::min<size_t>(1440, samples.size() - i));
+
+    REQUIRE(seen.locks == 1);
+    REQUIRE(seen.unlocks == 0);
+    REQUIRE(seen.voice >= 28); /* 30 bursts, the garbled one may be lost */
 }
 
 TEST_CASE("DMR speech packed into a voice burst comes back out", "[dmr][voice]")

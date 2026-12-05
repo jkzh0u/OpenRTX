@@ -63,6 +63,28 @@ void dmrVoice_softFrames(const uint8_t *bits, const uint8_t *soft,
     }
 }
 
+void dmrVoice_softFrame(const uint8_t *bits, const uint8_t *soft,
+                        dmrAmbeSoftFrame frame)
+{
+    memset(frame, 0, sizeof(dmrAmbeSoftFrame));
+    for (int i = 0; i < 36; i++) {
+        dmrSoftBit *hi = &frame[rW[i]][rX[i]];
+        dmrSoftBit *lo = &frame[rY[i]][rZ[i]];
+        hi->bit = bits[2 * i] & 1;
+        hi->reliability = (soft != NULL) ? soft[2 * i] : 255;
+        lo->bit = bits[2 * i + 1] & 1;
+        lo->reliability = (soft != NULL) ? soft[2 * i + 1] : 255;
+    }
+}
+
+void dmrVoice_packFrame(const dmrAmbeFrame frame, uint8_t *bits)
+{
+    for (int i = 0; i < 36; i++) {
+        bits[2 * i] = (uint8_t)(frame[rW[i]][rX[i]] & 1);
+        bits[2 * i + 1] = (uint8_t)(frame[rY[i]][rZ[i]] & 1);
+    }
+}
+
 void dmrVoice_pack(const dmrAmbeFrame frames[DMR_VOICE_FRAMES], uint8_t *speech)
 {
     for (int f = 0; f < DMR_VOICE_FRAMES; f++) {

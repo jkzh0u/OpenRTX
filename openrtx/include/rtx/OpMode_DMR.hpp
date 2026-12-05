@@ -20,6 +20,21 @@
  * Needs a 48 kHz RX audio input and a radio driver that sets up a flat
  * receive path for OPMODE_DMR, as for M17.
  */
+#ifdef CONFIG_DMR_TX
+/*
+ * Shared with NXDN's transmitter (OpMode_NXDN.cpp), one mode running at a
+ * time: VOX, from the settings, while a signal is not heard (busy); VOX
+ * off when leaving; the talk permit tone in the speaker.
+ */
+#ifdef CONFIG_VOX
+bool dmrTxVox(const rtxStatus_t *rtx, bool busy);
+void dmrTxVoxOff(void);
+#endif
+#ifdef CONFIG_ROGER_BEEP
+void dmrTxTalkPermit(uint8_t style);
+#endif
+#endif
+
 class OpMode_DMR : public OpMode
 {
 public:

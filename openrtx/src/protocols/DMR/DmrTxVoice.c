@@ -17,6 +17,9 @@
 #include "core/roger_beep.h"
 #include "hwconfig.h" /* CONFIG_DMR_SECTION */
 #include "protocols/DMR/DmrCrypt.h"
+#ifdef CONFIG_REMOTE_AUDIO
+#include "interfaces/remote_audio.h"
+#endif
 #include "protocols/DMR/DmrTx.h"
 #include "protocols/DMR/DmrVoice.h"
 #ifdef __ZEPHYR__
@@ -134,6 +137,9 @@ static uint8_t threadStack[THREAD_STACK] LARGE __attribute__((aligned(8)));
 static pthread_t thread;
 static pthread_attr_t attr;
 static pathId micPath = -1;
+#ifdef CONFIG_REMOTE_AUDIO
+static bool remote; /* This call's speech is the computer's, at 8 kHz */
+#endif
 static volatile bool running;
 static volatile bool stopRequest;
 
@@ -207,6 +213,18 @@ static bool decimate(stream_sample_t x, float *y)
     hpY1 = out;
     *y = out;
     return true;
+}
+
+/** The high-pass filter alone: for speech already at 8 kHz */
+static float highPass(float acc)
+{
+    float out = hpB0 * acc + hpB1 * hpX1 + hpB2 * hpX2 - hpA1 * hpY1
+              - hpA2 * hpY2;
+    hpX2 = hpX1;
+    hpX1 = acc;
+    hpY2 = hpY1;
+    hpY1 = out;
+    return out;
 }
 
 /** A level eased above SOFT_KNEE toward full scale, never past it */
@@ -353,11 +371,41 @@ static void silentInit(void)
     mbe_decodeAmbe3600x2450Frame(frames[0], silentBits, NULL);
 }
 
+#ifdef CONFIG_REMOTE_AUDIO
+/**
+ * The computer's speech (remote_audio.h): 20 ms frames already at 8 kHz,
+ * high-passed and encoded as the microphone's are.
+ */
+static void encodeRemote(void)
+{
+    static int16_t pcm[FRAME_SAMPLES];
+
+    while (!stopRequest) {
+        if (finishRequest) {
+            encodeTail();
+            finished = true;
+            return;
+        }
+        remoteAudio_read(pcm, FRAME_SAMPLES);
+        for (unsigned i = 0; i < FRAME_SAMPLES; i++)
+            in[i] = highPass((float)pcm[i] / 32768.0f);
+        encode();
+    }
+    finished = true;
+}
+#endif
+
 static void *encodeThread(void *arg)
 {
     (void)arg;
     silentInit();
     firInit();
+#ifdef CONFIG_REMOTE_AUDIO
+    if (remote) {
+        encodeRemote();
+        return NULL;
+    }
+#endif
 
     streamId stream = audioStream_start(micPath, micBuf, 2 * MIC_FRAME,
                                         MIC_RATE,
@@ -419,9 +467,21 @@ bool dmrTxVoice_start(void)
     finished = false;
     quietKnown = false;
 
-    micPath = audioPath_request(SOURCE_MIC, SINK_MCU, PRIO_TX);
+#ifdef CONFIG_REMOTE_AUDIO
+    /* A computer's PTT: its speech, not the microphone */
+    remote = remoteAudio_active();
+    if (remote)
+        micPath = -1;
+    else
+#endif
+        micPath = audioPath_request(SOURCE_MIC, SINK_MCU, PRIO_TX);
+#ifdef CONFIG_REMOTE_AUDIO
+    if (micPath < 0 && !remote)
+        return false;
+#else
     if (micPath < 0)
         return false;
+#endif
 
     stopRequest = false;
     pthread_attr_init(&attr);
@@ -450,19 +510,19 @@ void dmrTxVoice_stop(void)
     micPath = -1;
 }
 
-bool dmrTxVoice_burst(uint8_t *speech, const uint8_t *key, uint32_t mi,
-                      unsigned pos)
+/**
+ * Take n frames from the queue; the last ones of a call are padded with
+ * silence.
+ *
+ * @return false if they are not ready.
+ */
+static bool take(ambeBits *bits, unsigned n)
 {
-    /* Static: the rtx thread calls this, and its stack is small */
-    static ambeBits bits[DMR_VOICE_FRAMES];
-    static dmrAmbeFrame frames[DMR_VOICE_FRAMES];
-
     pthread_mutex_lock(&queueMutex);
-    /* The last frames of a call: the burst filled with silence */
     bool last = finished && quietKnown && (queueCount > 0);
-    bool ready = running && ((queueCount >= DMR_VOICE_FRAMES) || last);
+    bool ready = running && ((queueCount >= n) || last);
     if (ready) {
-        for (int i = 0; i < DMR_VOICE_FRAMES; i++) {
+        for (unsigned i = 0; i < n; i++) {
             if (queueCount == 0) {
                 memcpy(bits[i], quietFrame, sizeof(ambeBits));
                 continue;
@@ -473,6 +533,34 @@ bool dmrTxVoice_burst(uint8_t *speech, const uint8_t *key, uint32_t mi,
         }
     }
     pthread_mutex_unlock(&queueMutex);
+    return ready;
+}
+
+bool dmrTxVoice_frames72(uint8_t *vch)
+{
+    /* Static: the rtx thread calls this, and its stack is small */
+    static ambeBits bits[4];
+    static dmrAmbeFrame frame;
+
+    if (!take(bits, 4)) {
+        statUnderruns++;
+        return false;
+    }
+    for (int i = 0; i < 4; i++) {
+        mbe_encodeAmbe3600x2450Frame(bits[i], frame);
+        dmrVoice_packFrame(frame, &vch[i * DMR_VOICE_FRAME_BITS]);
+    }
+    return true;
+}
+
+bool dmrTxVoice_burst(uint8_t *speech, const uint8_t *key, uint32_t mi,
+                      unsigned pos)
+{
+    /* Static: the rtx thread calls this, and its stack is small */
+    static ambeBits bits[DMR_VOICE_FRAMES];
+    static dmrAmbeFrame frames[DMR_VOICE_FRAMES];
+
+    bool ready = take(bits, DMR_VOICE_FRAMES);
 
     if (!ready) {
         statUnderruns++;
@@ -562,6 +650,12 @@ bool dmrTxVoice_burst(uint8_t *speech, const uint8_t *key, uint32_t mi,
     (void)key;
     (void)mi;
     (void)pos;
+    return false;
+}
+
+bool dmrTxVoice_frames72(uint8_t *vch)
+{
+    (void)vch;
     return false;
 }
 

@@ -53,6 +53,8 @@ struct dmrStatus {
     struct dmrStatusCall slot[3];
     struct dmrStatusCall recent[DMR_STATUS_RECENT]; /**< Newest first */
     uint8_t nRecent;
+    bool recentStopped;   /**< The newest recent call was stopped on the
+                               keypad: not shown once more after it */
     uint16_t symbolError; /**< Symbol error, % of the outer level */
     bool inverted;        /**< Discriminator polarity found inverted */
     uint32_t goodBursts;
@@ -112,6 +114,17 @@ void dmrStatus_setFilter(uint8_t slots, uint8_t colourCode);
  * @return true if the filters let a call through.
  */
 bool dmrStatus_wanted(const struct dmrCall *c);
+
+/**
+ * Stop the call shown (red pressed during it): it is neither shown nor
+ * played until it ends, and goes to the recent calls. Called by the UI.
+ *
+ * @param now: current tick, ms.
+ * A call that ended but is still shown is hidden.
+ *
+ * @return false if no call was on or shown.
+ */
+bool dmrStatus_stopCall(long long now);
 
 #ifdef __cplusplus
 }

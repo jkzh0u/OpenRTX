@@ -33,10 +33,15 @@ const struct dmrStatusCall *dmr_shownCall(const struct dmrStatus *s,
     if (best != NULL)
         return best;
 
-    if (s->nRecent > 0 && now - s->recent[0].last < DMR_STATUS_HANG_MS)
+    if (s->nRecent > 0 && !s->recentStopped
+        && now - s->recent[0].last < DMR_STATUS_HANG_MS)
         return &s->recent[0];
     return NULL;
 }
+
+/* A call stopped on the keypad, by timeslot (0 for a single transmitter):
+ * hidden and silent until it ends */
+static bool stopped[3];
 
 void dmrStatus_reset(uint32_t freq)
 {
@@ -49,6 +54,7 @@ void dmrStatus_reset(uint32_t freq)
     memcpy(status.recent, recent, sizeof(recent));
     status.nRecent = nRecent;
     status.tunedHz = freq;
+    memset(stopped, 0, sizeof(stopped));
     pthread_mutex_unlock(&statusMutex);
 }
 
@@ -94,6 +100,33 @@ static void addRecent(const struct dmrStatusCall *c)
             status.nRecent * sizeof(status.recent[0]));
     status.recent[0] = e;
     status.nRecent++;
+    status.recentStopped = false;
+}
+
+bool dmrStatus_stopCall(long long now)
+{
+    pthread_mutex_lock(&statusMutex);
+    int best = -1;
+    for (int i = 0; i < 3; i++) {
+        const struct dmrStatusCall *c = &status.slot[i];
+        if (c->active && (best < 0 || c->start > status.slot[best].start))
+            best = i;
+    }
+    if (best >= 0) {
+        struct dmrStatusCall *s = &status.slot[best];
+        stopped[best] = true;
+        s->last = now;
+        s->active = false;
+        addRecent(s);
+        status.recentStopped = true;
+    } else if (status.nRecent > 0 && !status.recentStopped
+               && now - status.recent[0].last < DMR_STATUS_HANG_MS) {
+        /* Ended, still shown (and its speech playing out): hidden */
+        status.recentStopped = true;
+        best = 0;
+    }
+    pthread_mutex_unlock(&statusMutex);
+    return best >= 0;
 }
 
 bool dmrStatus_onEvent(const struct dmrEvent *ev, long long now)
@@ -115,6 +148,18 @@ bool dmrStatus_onEvent(const struct dmrEvent *ev, long long now)
             status.ccKnown = true;
             status.colourCode = c->colourCode;
             wanted = dmrStatus_wanted(c);
+            /* Stopped on the keypad: until it ends, or another starts */
+            uint8_t si = (c->slot <= 2) ? c->slot : 0;
+            if (stopped[si]) {
+                if (ev->u.call.what == DMR_CALL_START) {
+                    stopped[si] = false;
+                } else {
+                    if (ev->u.call.what == DMR_CALL_END)
+                        stopped[si] = false;
+                    wanted = false;
+                    break;
+                }
+            }
             if (!wanted) {
                 /* Hidden: forget it if it was shown before the filter */
                 s->active = false;
@@ -158,6 +203,8 @@ bool dmrStatus_onEvent(const struct dmrEvent *ev, long long now)
             if (slots != DMR_SLOTS_BOTH && slot != 0 && slot != slots)
                 wanted = false;
             if (cc != 0 && vcc != 0xff && vcc != cc - 1)
+                wanted = false;
+            if (stopped[(slot <= 2) ? slot : 0])
                 wanted = false;
             break;
         }

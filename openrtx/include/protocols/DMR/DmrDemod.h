@@ -35,9 +35,17 @@ extern "C" {
  */
 
 #define DMR_DEMOD_IN_RATE 48000
-#define DMR_DEMOD_SPS 10
-#define DMR_DEMOD_RRC_TAPS 81 /* +-4 symbols */
-#define DMR_DEMOD_RING 2048   /* Filtered samples kept, power of two */
+/*
+ * Input samples averaged into one before the filter: 2 works at 24 kHz, 5
+ * samples a symbol, for half the work of 48 kHz (the receiver took a third
+ * of the C62's CPU at 48 kHz, starving the speech decoder)
+ */
+#ifndef DMR_DEMOD_DECIM
+#define DMR_DEMOD_DECIM 2
+#endif
+#define DMR_DEMOD_SPS (10 / DMR_DEMOD_DECIM)
+#define DMR_DEMOD_RRC_TAPS (8 * DMR_DEMOD_SPS + 1) /* +-4 symbols */
+#define DMR_DEMOD_RING 2048 /* Filtered samples kept, power of two */
 
 #define DMR_BURST_BITS 264
 #define DMR_CACH_BITS 24
@@ -72,6 +80,8 @@ typedef void (*dmrDemodBurstFn)(void *user, const struct dmrBurst *b);
 
 struct dmrDemod {
     /* Filter */
+    float decimSum; /* Input samples summed for the next one */
+    uint8_t decimPhase;
     float in[2 * DMR_DEMOD_RRC_TAPS];
     unsigned inPos;
     /* Filtered samples */
@@ -92,6 +102,15 @@ struct dmrDemod {
     bool syncFound;  /**< syncAt came from a sync, not the flywheel */
     bool decided;    /**< Whether this burst has a sync is known */
     enum dmrSync family;
+    uint8_t pattern; /**< Index of the sync pattern found */
+    /* Syncs expected (every sixth burst) and not found, and why the last
+     * one was not: its fit where it was due (for the log) */
+    uint32_t syncMisses;
+    float missScore;
+    uint8_t missErrors;
+    float missSpread;
+    float missLevel; /**< Its level, as a fraction of the last sync's */
+    float frac;      /**< The sync's peak between samples, -0.5 to 0.5 */
     int syncSign;
     float syncScore;
     uint32_t period; /**< Samples between bursts */

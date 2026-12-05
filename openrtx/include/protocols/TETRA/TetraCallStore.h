@@ -9,23 +9,34 @@
 
 #include <stdbool.h>
 #include <stdint.h>
+#include "rtx/rtx.h"
 
 #ifdef __cplusplus
 extern "C" {
 #endif
 
 /*
- * TETRA calls saved on the radio (CONFIG_TETRA_CALLREC): the speech frames
- * of each call as received, ACELP coded, and what is known of it. Kept in
- * flash by the platform (on the C62, call_store_partition), the oldest
- * calls written over when it is full. TetraCallRec.h records and plays
- * them.
+ * Calls saved on the radio (CONFIG_TETRA_CALLREC), of every mode: the
+ * speech of each call and what is known of it. TETRA calls are kept as
+ * received, ACELP coded; DMR and NXDN as the 49 bits of each AMBE+2 frame,
+ * decoded (and decrypted); M17 as its Codec2 3200 frames; FM as 3-bit ADPCM
+ * at 8 kHz, each over on its own. Kept in flash by the platform (on
+ * the C62, call_store_partition), the oldest calls written over when it is
+ * full. TetraCallRec.h records and plays them.
  *
  * A call is named by its sequence number, which never repeats.
  */
 
-/** One 30 ms speech frame: 137 bits, then the bad frame flag, packed */
+/**
+ * One frame slot: TETRA, a 30 ms ACELP frame (137 bits, then the bad frame
+ * flag, packed); M17, two 20 ms Codec2 3200 frames of 8 bytes, at 0 and 8;
+ * DMR and NXDN, two 20 ms AMBE+2 frames of 49 bits in 7 bytes, at 0 and 9;
+ * FM, 48 ADPCM samples of 3 bits, most significant bit first
+ */
 #define CALLSTORE_FRAME_BYTES 18
+#define CALLSTORE_CODEC2_BYTES 8
+#define CALLSTORE_AMBE_BYTES 7
+#define CALLSTORE_AMBE_BITS 49
 /** Talking parties kept per call */
 #define CALLSTORE_TALKERS 4
 
@@ -33,6 +44,22 @@ extern "C" {
 #define CALLSTORE_LOCAL_TIME 0x01
 /** A group call */
 #define CALLSTORE_GROUP 0x02
+/**
+ * The mode of the call (enum opmode) in the top 4 bits of the flags; 0, in
+ * calls saved before other modes were, is TETRA
+ */
+#define CALLSTORE_MODE_SHIFT 4
+
+/*
+ * What the fields hold, by mode:
+ *   TETRA      dst the talkgroup or called SSI, talkers the SSIs, la the
+ *              location area, the time the network's
+ *   DMR, NXDN  dst the talkgroup or radio called, talkers the radio IDs
+ *   M17        dst and la the destination callsign (base 40, 48 bits: low
+ *              32 in dst, high 16 in la; 0 for ALL), talkers[0] and [1] the
+ *              source's (low 32, high 16)
+ *   FM         dst the frequency received, Hz
+ */
 
 struct callStoreInfo {
     uint32_t seq;                        /**< Set when saved */
@@ -45,6 +72,23 @@ struct callStoreInfo {
     uint32_t secOfDay;                   /**< Seconds since midnight */
     uint8_t flags;                       /**< CALLSTORE_... */
 };
+
+/** @return the mode of a saved call (enum opmode). */
+static inline uint8_t callStore_mode(const struct callStoreInfo *info)
+{
+    uint8_t mode = info->flags >> CALLSTORE_MODE_SHIFT;
+    return (mode == 0) ? (uint8_t)OPMODE_TETRA : mode;
+}
+
+/** @return the length of a frame slot of a mode, us. */
+static inline uint32_t callStore_slotUs(uint8_t mode)
+{
+    if (mode == OPMODE_TETRA)
+        return 30000;
+    if (mode == OPMODE_FM)
+        return 6000; /* 48 ADPCM samples at 8 kHz */
+    return 40000;
+}
 
 /** @return true once the store has been read (at start-up). */
 bool callStore_ready(void);

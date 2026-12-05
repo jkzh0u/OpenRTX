@@ -16,12 +16,16 @@ extern "C" {
 #endif
 
 /*
- * Saving TETRA calls (CONFIG_TETRA_CALLREC), with Settings > TETRA > Save
- * calls on: the speech frames of each call heard are kept in memory while
- * it lasts, then written to the call store (TetraCallStore.h) by a thread
- * of their own once it is over. Saved calls are played back through the
- * speech decoder, with the lowest audio priority, so that a call received
- * meanwhile takes the speaker back.
+ * Saving calls (CONFIG_TETRA_CALLREC), with Settings > TETRA > Save calls
+ * on: the speech of each call heard is kept in memory while it lasts, then
+ * written to the call store (TetraCallStore.h) by a thread of its own once
+ * it is over, the oldest calls written over when the store is full. TETRA
+ * calls as their ACELP frames, chosen by the setting (all, marked, filter);
+ * every call of the other modes with their own Save calls on: DMR and NXDN
+ * as the bits mbelib decoded, M17 as its Codec2 frames, FM as 4-bit ADPCM.
+ * Nothing is coded again: the CPU is short while DMR speech is decoded. Saved
+ * calls are played back with the lowest audio priority, so that a call
+ * received meanwhile takes the speaker back.
  *
  * With CONFIG_TETRA_CALLREC_SECTION the memory of the call being recorded
  * goes in that linker section (the C62: PSRAM).
@@ -42,6 +46,36 @@ extern "C" {
  */
 void tetraCallRec_frame(const uint8_t *bits, uint8_t bfi);
 
+struct replayTag;
+
+/**
+ * Speech heard in FM, 8 kHz (core/replay.c): saved as 4-bit ADPCM.
+ * The other modes have their own calls below; their speech is ignored here.
+ *
+ * @param mode: enum opmode.
+ */
+void callRec_pcm(uint8_t mode, const int16_t *pcm, size_t n);
+
+/**
+ * A Codec2 3200 frame of an M17 call, CALLSTORE_CODEC2_BYTES as received
+ * (core/audio_codec.c).
+ */
+void callRec_codec2(const uint8_t *frame);
+
+/**
+ * An AMBE+2 frame of a DMR or NXDN call: the 49 bits mbelib decoded, one a
+ * byte, decrypted if it was (protocols/DMR/DmrSpeech.c).
+ *
+ * @param mode: OPMODE_DMR or OPMODE_NXDN.
+ */
+void callRec_ambe(uint8_t mode, const char *ambeD);
+
+/**
+ * Who the speech is (core/replay.c, from replay_setTag()): the talkgroup and
+ * radio, the M17 callsigns, the FM frequency.
+ */
+void callRec_tag(const struct replayTag *tag);
+
 /** Which calls are saved (Settings > TETRA > Save calls) */
 enum callRecMode {
     CALLREC_OFF = 0,
@@ -59,7 +93,15 @@ enum callRecMode {
  */
 void tetraCallRec_enable(uint8_t mode);
 
-/** Play a saved call (UI). @param seq: the call. */
+/**
+ * Which other modes' calls to save (Save calls on each mode's settings
+ * page): every call of them heard with speech.
+ *
+ * @param modes: bit (1 << mode) for each of FM, DMR, M17, NXDN.
+ */
+void callRec_saveModes(uint8_t modes);
+
+/** Play a saved call of any mode (UI). @param seq: the call. */
 void tetraCallRec_play(uint32_t seq);
 
 /** Stop playing (UI). */

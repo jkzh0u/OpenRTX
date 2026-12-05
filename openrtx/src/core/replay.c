@@ -15,6 +15,9 @@
 #include "core/audio_path.h"
 #include "core/audio_stream.h"
 #include "interfaces/delays.h"
+#ifdef CONFIG_TETRA_CALLREC
+#include "protocols/TETRA/TetraCallRec.h"
+#endif
 
 #define THREAD_STACK 2048
 #define HALF 240 /* 30 ms blocks */
@@ -40,6 +43,8 @@ static long long startTicks[REPLAY_TRANSMISSIONS];
 static struct replayTag currentTag; /* For the next transmission */
 static unsigned last;  /* Index of the last transmission + 1, 0: none */
 static bool recording; /* A transmission is being recorded */
+/* Another talker named while recording: the next sound starts a new one */
+static bool splitNext;
 
 /* Asked by the UI */
 static volatile uint8_t wantIndex; /* 0: stop */
@@ -81,8 +86,16 @@ void replay_record(uint8_t mode, const int16_t *pcm, size_t n)
 {
     long long now = getTick();
 
+#ifdef CONFIG_TETRA_CALLREC
+    /* FM, DMR and NXDN speech saved with the calls (TETRA and M17 hand
+     * theirs over coded, as received) */
+    callRec_pcm(mode, pcm, n);
+#endif
+
     pthread_mutex_lock(&mutex);
-    if (!recording || now - lastTime > REPLAY_GAP_MS || mode != recMode) {
+    if (!recording || now - lastTime > REPLAY_GAP_MS || mode != recMode
+        || splitNext) {
+        splitNext = false;
         /* A new transmission, unless the last one was too short to keep:
          * then this one takes its place */
         uint32_t from, to;
@@ -249,12 +262,22 @@ void replay_playIndex(uint8_t index)
 
 void replay_setTag(const struct replayTag *tag)
 {
+#ifdef CONFIG_TETRA_CALLREC
+    callRec_tag(tag);
+#endif
     pthread_mutex_lock(&mutex);
     currentTag = *tag;
-    /* The transmission being recorded is this one, if of its mode */
+    /* The transmission being recorded is this one, if of its mode; or, if
+     * it named someone else talking, the next one is */
     if (recording && last > 0 && getTick() - lastTime <= REPLAY_GAP_MS
-        && recMode == tag->mode)
-        tags[(last - 1) % REPLAY_TRANSMISSIONS] = *tag;
+        && recMode == tag->mode) {
+        struct replayTag *cur = &tags[(last - 1) % REPLAY_TRANSMISSIONS];
+        if (cur->ids && tag->ids
+            && (cur->src != tag->src || cur->dst != tag->dst))
+            splitNext = true;
+        else
+            *cur = *tag;
+    }
     pthread_mutex_unlock(&mutex);
 }
 

@@ -52,6 +52,19 @@ enum dmrDataType {
 
 /** Bursts since the last voice burst of a timeslot before its call ends */
 #define DMR_LINK_CALL_TIMEOUT 12
+/*
+ * Lock lost in the middle of a call: the calls are held this long (48 kHz
+ * samples, 2 s), so that a fade of the signal does not end the call or lose
+ * its talkgroup and talker. Sync found again within it, the call goes on.
+ */
+#define DMR_LINK_HOLD_SAMPLES (2 * 48000)
+
+/**
+ * A voice burst without a sync is played only up to this symbol error (RMS,
+ * a fraction of the outer level). Real bursts measured up to 0.31, noise
+ * after the transmitter stops 0.85 and more.
+ */
+#define DMR_LINK_VOICE_ERROR 0.5f
 
 struct dmrCall {
     uint8_t slot;       /**< Timeslot 1 or 2, 0 for a single transmitter */
@@ -137,11 +150,14 @@ struct dmrLink {
     struct dmrDemod demod;
     struct dmrLinkSlot slot[2];
     bool locked;
-    uint8_t slotPhase;   /**< Timeslot of burst index 0 */
+    bool held;            /**< Sync lost; the calls are kept meanwhile */
+    bool keepCalls;       /**< Calls held over the next lock: keep them */
+    uint32_t heldSamples; /**< Samples received while held */
+    uint8_t slotPhase;    /**< Timeslot of burst index 0 */
     bool phaseKnown;
-    uint8_t phaseMisses; /**< CACH timeslot bits disagreeing in a row */
+    uint8_t phaseMisses;  /**< CACH timeslot bits disagreeing in a row */
     int8_t polarityVotes;
-    uint8_t lastSlot;    /**< Timeslot of the last direct mode burst */
+    uint8_t lastSlot;     /**< Timeslot of the last direct mode burst */
     uint32_t lastIndex;
     /* Statistics */
     uint32_t goodBursts; /**< Slot types or EMBs decoded */

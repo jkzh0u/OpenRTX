@@ -49,6 +49,15 @@ bool dmrTxVoice_burst(uint8_t *speech, const uint8_t *key, uint32_t mi,
                       unsigned pos);
 
 /**
+ * The speech of the next NXDN voice frame: four frames encoded, each as 72
+ * bits (dmrVoice_packFrame()), not encrypted.
+ *
+ * @param vch: 288 bits, one bit per byte, for nxdnTx_voiceFrame().
+ * @return false if four frames are not ready yet (vch left untouched).
+ */
+bool dmrTxVoice_frames72(uint8_t *vch);
+
+/**
  * End the speech: what the microphone has given so far is encoded, then
  * silence, then tones sent as AMBE+2 tone frames (the roger beep).
  * dmrTxVoice_drained() tells when all of it has been taken by

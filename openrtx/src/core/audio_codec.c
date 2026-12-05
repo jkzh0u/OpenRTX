@@ -23,6 +23,9 @@
 #ifdef CONFIG_REPLAY
 #include "core/replay.h"
 #include "rtx/rtx.h"
+#ifdef CONFIG_TETRA_CALLREC
+#include "protocols/TETRA/TetraCallRec.h"
+#endif
 #endif
 
 #define BUF_SIZE 4
@@ -321,6 +324,10 @@ static void *decodeFunc(void *arg)
 #ifdef CONFIG_REPLAY
             // M17 speech kept for the instant replay and the call history
             replay_record(OPMODE_M17, audioBuf, CODEC2_FRAME_SAMPLES);
+#endif
+#ifdef CONFIG_TETRA_CALLREC
+            // And saved as received, with the calls of the other modes
+            callRec_codec2((const uint8_t *)&frame);
 #endif
 
 #ifdef PLATFORM_MD3x0

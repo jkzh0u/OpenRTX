@@ -62,6 +62,17 @@ void dmrVoice_softFrames(const uint8_t *bits, const uint8_t *soft,
                          dmrAmbeSoftFrame frames[DMR_VOICE_FRAMES]);
 
 /**
+ * One AMBE+2 frame of 72 bits sent in one piece, as NXDN's voice frames
+ * are (the same interleaving as a DMR frame's).
+ *
+ * @param bits: the 72 bits, one bit per byte.
+ * @param soft: each bit's reliability; NULL for all sure.
+ * @param frame: the frame.
+ */
+void dmrVoice_softFrame(const uint8_t *bits, const uint8_t *soft,
+                        dmrAmbeSoftFrame frame);
+
+/**
  * The speech of a voice burst from its three AMBE+2 frames, interleaved:
  * the inverse of dmrVoice_frames().
  *
@@ -72,6 +83,15 @@ void dmrVoice_softFrames(const uint8_t *bits, const uint8_t *soft,
  */
 void dmrVoice_pack(const dmrAmbeFrame frames[DMR_VOICE_FRAMES],
                    uint8_t *speech);
+
+/**
+ * One AMBE+2 frame as 72 bits sent in one piece (NXDN's voice frames): the
+ * inverse of dmrVoice_softFrame().
+ *
+ * @param frame: as mbe_encodeAmbe3600x2450Frame() gives it.
+ * @param bits: 72 bits, one bit per byte.
+ */
+void dmrVoice_packFrame(const dmrAmbeFrame frame, uint8_t *bits);
 
 #ifdef __cplusplus
 }

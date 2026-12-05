@@ -36,13 +36,43 @@
  * they are all outer symbols, where noise has any magnitude */
 #define SEARCH_SPREAD 0.3f
 #define TRACK_SPREAD 0.5f
-#define PEAK_SAMPLES 80 /* Keep looking for a better peak this long */
-#define WINDOW 8        /* Samples around the expected sync, locked */
+#define PEAK_SAMPLES (8 * SPS) /* Keep looking for a better peak this long */
+#define WINDOW (4 * SPS / 5)   /* Samples around the expected sync, locked */
+/*
+ * The discriminator's DC wanders within a burst on the C62 (its residual is
+ * mostly below 200 Hz), so a DC measured once, on the sync in the middle,
+ * fits the symbols far from it badly. It is tracked outward from the sync,
+ * each symbol moving it by this much of its distance from the level decided.
+ * On a recording of a strong DMR signal received by a C62 this took the
+ * repeated (robotic) AMBE+2 frames from 6.2% to 0.5% and the symbol error
+ * from 20% to 12%; on white noise alone it costs a little.
+ */
+#ifndef DC_TRACK
+#define DC_TRACK 0.15f
+#endif
+#ifndef BURST_DC_SEARCH
+#define BURST_DC_SEARCH 1
+#endif
+#ifndef DC_SEARCH_SPAN
+#define DC_SEARCH_SPAN 0.6f /* Of the outer level, either way */
+#endif
+#ifndef DC_SEARCH_STEPS
+#define DC_SEARCH_STEPS 24
+#endif
+#ifndef DC_SETTLE_PASSES
+#define DC_SETTLE_PASSES 3
+#endif
 
-/* Bursts without a sync before the lock is lost: a voice superframe has
- * one in 6 bursts of its timeslot */
+/*
+ * Bursts without a sync before the lock is lost: a voice superframe has
+ * one in 6 bursts of its timeslot. A single transmitter's must ride over
+ * one sync missed (5 bursts, the sync's, then 5 more): at 7 one sync lost
+ * to an error dropped the lock and gapped the speech until the next.
+ */
 #define MISSED_BS 13
-#define MISSED_SINGLE 7
+#ifndef MISSED_SINGLE
+#define MISSED_SINGLE 13
+#endif
 
 static float rrc[TAPS];
 static bool rrcReady;
@@ -183,6 +213,7 @@ static void takeSync(struct dmrDemod *d, uint32_t at, int f,
     d->syncAt = at;
     d->syncFound = true;
     d->family = syncFamily[f];
+    d->pattern = (uint8_t)f;
     d->syncSign = (fit->score > 0) ? 1 : -1;
     d->syncScore = fabsf(fit->score);
     d->level = fabsf(fit->level);
@@ -203,6 +234,98 @@ static uint8_t reliability(float distance)
     return (r >= 255.0f) ? 255 : (uint8_t)r;
 }
 
+/** A filtered sample between i and its neighbour, frac of the way */
+static inline float atFrac(const struct dmrDemod *d, uint32_t i, float frac)
+{
+    float a = at(d, i);
+    if (frac >= 0)
+        return a + frac * (at(d, i + 1) - a);
+    return a - frac * (at(d, i - 1) - a);
+}
+
+/**
+ * Where the sync's symbols peak between samples: a parabola through the
+ * level fitted to them, one sample either side (their correlation score is
+ * normalised, flat near the peak). At 5 samples a symbol the nearest sample
+ * can be a tenth of a symbol off, which costs clean signals a little.
+ */
+static float syncFraction(const struct dmrDemod *d)
+{
+    float cm = fabsf(fitSync(d, d->syncAt - 1, d->pattern).level);
+    float c0 = fabsf(fitSync(d, d->syncAt, d->pattern).level);
+    float cp = fabsf(fitSync(d, d->syncAt + 1, d->pattern).level);
+    float den = cm - 2.0f * c0 + cp;
+    if (den >= 0)
+        return 0;
+    float frac = 0.5f * (cm - cp) / den;
+    return (frac > 0.5f) ? 0.5f : (frac < -0.5f) ? -0.5f : frac;
+}
+
+/** The level a normalised symbol is decided as: +-1 or +-1/3 */
+static inline float decided(float v)
+{
+    return (v > 2.0f / 3.0f)  ? 1.0f :
+           (v > 0.0f)         ? 1.0f / 3.0f :
+           (v > -2.0f / 3.0f) ? -1.0f / 3.0f :
+                                -1.0f;
+}
+
+/**
+ * Track the DC of a burst's symbols (CACH first) outward from the sync: it
+ * is settled on the sync's symbols, then follows each symbol away from it,
+ * after the sync forward and before it backward.
+ */
+static void trackDc(float *sym)
+{
+    for (int dir = 0; dir < 2; dir++) {
+        float dc = 0.0f;
+        for (int pass = 0; pass < DC_SETTLE_PASSES; pass++) {
+            for (int j = 0; j < SYNC_SYMBOLS; j++) {
+                int k = dir ? SYNC_LAST - j : SYNC_LAST - SYNC_SYMBOLS + 1 + j;
+                float y = sym[k + CACH_SYMBOLS] - dc;
+                dc += DC_TRACK * (y - decided(y));
+            }
+        }
+        int step = dir ? -1 : 1;
+        int from = dir ? SYNC_LAST - SYNC_SYMBOLS : SYNC_LAST + 1;
+        int to = dir ? -CACH_SYMBOLS - 1 : BURST_SYMBOLS;
+        for (int k = from; k != to; k += step) {
+            float y = sym[k + CACH_SYMBOLS] - dc;
+            sym[k + CACH_SYMBOLS] = y;
+            dc += DC_TRACK * (y - decided(y));
+        }
+    }
+}
+
+/**
+ * A burst without a sync: its DC differs from the last sync's (a mobile keys
+ * its carrier for its own bursts only, and each one comes after a gap), by
+ * up to half the outer level seen on air. The offset, within that, that
+ * puts its symbols nearest the four levels is taken out. Silence frames
+ * are not balanced, so their average would not do.
+ */
+static void searchDc(float *sym)
+{
+    float best = 0, bestCost = -1;
+    for (int step = -DC_SEARCH_STEPS; step <= DC_SEARCH_STEPS; step++) {
+        float c = DC_SEARCH_SPAN * (float)step / (float)DC_SEARCH_STEPS;
+        float cost = 0;
+        for (int k = 0; k < BURST_SYMBOLS; k++) {
+            float y = sym[k + CACH_SYMBOLS] - c;
+            float e = y - decided(y);
+            cost += e * e;
+        }
+        /* Ties go to the smallest offset */
+        if (bestCost < 0 || cost < bestCost - 1e-3f
+            || (cost <= bestCost + 1e-3f && fabsf(c) < fabsf(best))) {
+            bestCost = cost;
+            best = c;
+        }
+    }
+    for (int k = -CACH_SYMBOLS; k < BURST_SYMBOLS; k++)
+        sym[k + CACH_SYMBOLS] -= best;
+}
+
 static void emitBurst(struct dmrDemod *d)
 {
     struct dmrBurst *b = &d->burst;
@@ -213,9 +336,22 @@ static void emitBurst(struct dmrDemod *d)
         return;
     memset(b, 0, sizeof(*b));
 
+    /* The symbols, normalised to the outer level, then their DC tracked
+     * outward from the sync, both ways */
+    if (d->syncFound)
+        d->frac = syncFraction(d); /* A flywheel burst keeps the last one */
+    float sym[CACH_SYMBOLS + BURST_SYMBOLS];
     for (int k = -CACH_SYMBOLS; k < BURST_SYMBOLS; k++) {
         uint32_t i = d->syncAt + (uint32_t)((k - SYNC_LAST) * SPS);
-        float v = inv * (at(d, i) - d->dc) / d->level;
+        sym[k + CACH_SYMBOLS] = inv * (atFrac(d, i, d->frac) - d->dc)
+                              / d->level;
+    }
+    if (!d->syncFound && BURST_DC_SEARCH)
+        searchDc(sym);
+    trackDc(sym);
+
+    for (int k = -CACH_SYMBOLS; k < BURST_SYMBOLS; k++) {
+        float v = sym[k + CACH_SYMBOLS];
         uint8_t sign = (v < 0) ? 1 : 0;
         uint8_t outer = (fabsf(v) > 2.0f / 3.0f) ? 1 : 0;
         float ideal = (outer ? 1.0f : 1.0f / 3.0f) * (sign ? -1.0f : 1.0f);
@@ -371,6 +507,16 @@ static void track(struct dmrDemod *d, uint32_t cur)
     } else {
         d->syncFound = false;
         d->missed++;
+        if (d->missed % 6 == 0) {
+            /* A sync was due here (a voice superframe has one in six
+             * bursts): how far it was from passing */
+            struct syncFit m = fitSync(d, d->syncAt, f);
+            d->syncMisses++;
+            d->missScore = fabsf(m.score);
+            d->missErrors = (uint8_t)m.errors;
+            d->missSpread = m.spread;
+            d->missLevel = (d->level > 0) ? fabsf(m.level) / d->level : 0;
+        }
     }
     d->peakScore = 0;
     d->peakLevel = 0;
@@ -379,9 +525,20 @@ static void track(struct dmrDemod *d, uint32_t cur)
 void dmrDemod_process(struct dmrDemod *d, const int16_t *samples, unsigned n)
 {
     for (unsigned s = 0; s < n; s++) {
+#if DMR_DEMOD_DECIM > 1
+        /* DMR_DEMOD_DECIM input samples averaged into one */
+        d->decimSum += (float)samples[s];
+        if (++d->decimPhase < DMR_DEMOD_DECIM)
+            continue;
+        float v = d->decimSum / (float)DMR_DEMOD_DECIM;
+        d->decimSum = 0;
+        d->decimPhase = 0;
+#else
+        float v = (float)samples[s];
+#endif
         /* Filter: the input twice over, for a contiguous window */
-        d->in[d->inPos] = (float)samples[s];
-        d->in[d->inPos + TAPS] = (float)samples[s];
+        d->in[d->inPos] = v;
+        d->in[d->inPos + TAPS] = v;
         d->inPos = (d->inPos + 1) % TAPS;
         const float *x = &d->in[d->inPos];
         float y = 0;
@@ -399,9 +556,10 @@ void dmrDemod_process(struct dmrDemod *d, const int16_t *samples, unsigned n)
             track(d, cur);
         }
 
-        /* The burst is complete when its last symbol is in */
+        /* The burst is complete when its last symbol, and the sample after
+         * it (for the interpolation), are in */
         uint32_t end = d->syncAt
-                     + (uint32_t)((BURST_SYMBOLS - 1 - SYNC_LAST) * SPS);
+                     + (uint32_t)((BURST_SYMBOLS - 1 - SYNC_LAST) * SPS) + 1;
         if (cur == end) {
             emitBurst(d);
             unsigned maxMissed = (d->family == DMR_SYNC_BS) ? MISSED_BS :

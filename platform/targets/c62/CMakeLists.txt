@@ -260,10 +260,26 @@ if(C62_DMR)
     ${OPENRTX_ROOT}/openrtx/src/protocols/DMR/DmrCrypt.c
     ${OPENRTX_ROOT}/openrtx/src/rtx/OpMode_DMR.cpp)
   target_compile_definitions(app PRIVATE CONFIG_DMR_RX)
+  if(C62_NXDN)
+    target_sources(app PRIVATE
+      ${OPENRTX_ROOT}/openrtx/src/protocols/NXDN/NxdnDemod.c
+      ${OPENRTX_ROOT}/openrtx/src/protocols/NXDN/NxdnCoding.c
+      ${OPENRTX_ROOT}/openrtx/src/protocols/NXDN/NxdnLink.c
+      ${OPENRTX_ROOT}/openrtx/src/protocols/NXDN/NxdnStatus.c
+      ${OPENRTX_ROOT}/openrtx/src/protocols/NXDN/NxdnTrunk.c
+      ${OPENRTX_ROOT}/openrtx/src/rtx/OpMode_NXDN.cpp)
+    target_compile_definitions(app PRIVATE CONFIG_NXDN_RX)
+  endif()
   if(C62_DMR_TX)
     target_sources(app PRIVATE
       ${OPENRTX_ROOT}/openrtx/src/protocols/DMR/DmrTx.c
-      ${OPENRTX_ROOT}/openrtx/src/protocols/DMR/DmrMod.c)
+      ${OPENRTX_ROOT}/openrtx/src/protocols/DMR/DmrMod.c
+      ${OPENRTX_ROOT}/openrtx/src/protocols/DMR/DmrTxVoice.c)
+    if(C62_NXDN AND C62_NXDN_TX)
+      target_sources(app PRIVATE
+        ${OPENRTX_ROOT}/openrtx/src/protocols/NXDN/NxdnTx.c)
+      target_compile_definitions(app PRIVATE CONFIG_NXDN_TX)
+    endif()
     target_compile_definitions(app PRIVATE CONFIG_DMR_TX
       C62_DMR_TX_SRC=${C62_DMR_TX_SRC} C62_DMR_TX_TG=${C62_DMR_TX_TG})
   endif()
@@ -344,8 +360,6 @@ if(C62_DMR)
     target_compile_definitions(app PRIVATE CONFIG_DMR_VOICE)
     if(C62_DMR_TX)
       target_compile_definitions(mbelib_neo PRIVATE MBE_OPENRTX_ENCODER)
-      target_sources(app PRIVATE
-        ${OPENRTX_ROOT}/openrtx/src/protocols/DMR/DmrTxVoice.c)
       target_compile_definitions(app PRIVATE CONFIG_DMR_TX_VOICE)
     endif()
   endif()

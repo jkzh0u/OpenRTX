@@ -14,6 +14,9 @@
 #include "interfaces/platform.h"
 #include "interfaces/radio.h"
 #include "protocols/DMR/DmrLink.h"
+#ifdef C62_BASEBAND_DUMP_TRIGGER
+#include "drivers/audio/baseband_dump_c62.h"
+#endif
 #ifdef CONFIG_DMR_TX
 #include "protocols/DMR/DmrMod.h"
 #include "protocols/DMR/DmrTx.h"
@@ -22,6 +25,9 @@
 #include "core/audio_path.h"
 #include "core/audio_stream.h"
 #include "core/state.h"
+#ifdef PLATFORM_C62
+#include "drivers/audio/csk6_codec.h"
+#endif
 #ifdef CONFIG_ROGER_BEEP
 #include "core/roger_beep.h"
 #endif
@@ -63,8 +69,12 @@
     } while (0)
 #endif
 
-/* Large state: static, there is only one DMR mode */
-static int16_t baseband[2 * HALF_SAMPLES];
+/*
+ * Large state: static, there is only one DMR mode. The sample buffer is
+ * also NXDN's (OpMode_NXDN.cpp): one mode runs at a time, and RAM is short
+ */
+int16_t dmrBaseband[2 * HALF_SAMPLES];
+#define baseband dmrBaseband
 #ifdef CONFIG_DMR_SECTION
 static struct dmrLink receiver __attribute__((section(CONFIG_DMR_SECTION)));
 #else
@@ -92,12 +102,14 @@ static struct dmrLink receiver;
 #define M17_RRC_GAIN 23000.0f
 #define DMR_OVER_M17 (1944.0f / 2400.0f)
 
+/* Shared with NXDN's transmitter (OpMode_NXDN.cpp): one mode at a time */
 #ifdef CONFIG_DMR_SECTION
-static int16_t txBuffer[2 * DMR_MOD_PERIOD_SAMPLES]
+int16_t dmrTxBuffer[2 * DMR_MOD_PERIOD_SAMPLES]
     __attribute__((section(CONFIG_DMR_SECTION), aligned(4)));
 #else
-static int16_t txBuffer[2 * DMR_MOD_PERIOD_SAMPLES];
+int16_t dmrTxBuffer[2 * DMR_MOD_PERIOD_SAMPLES];
 #endif
+#define txBuffer dmrTxBuffer
 static struct dmrMod txMod;
 static struct dmrTxCall txCall;
 static unsigned txSeq;   /* Bursts sent in this call */
@@ -138,6 +150,19 @@ static pathId txPath = -1;
 static streamId txStream = -1;
 static stream_sample_t *txIdle;
 static void txEnd(void);
+#endif
+
+#ifdef __ZEPHYR__
+/*
+ * Receiving, the rtx thread is above the speech decoder too: they had the
+ * same priority, no time slicing, and the decoder (about half the CPU, a
+ * burst's three frames at a time) kept the receiver from its samples for
+ * longer than its buffer holds. Samples were lost, the bursts' timing
+ * jumped, two syncs in a row were missed and the lock went, on a strong
+ * signal, with garbled frames (beeps) around it.
+ */
+static int rxPrio;
+static bool rxPrioRaised;
 #endif
 
 #ifdef CONFIG_TETRA_LOG
@@ -299,10 +324,21 @@ static void onEvent(void *user, const struct dmrEvent *ev)
 
     switch (ev->type) {
         case DMR_EV_LOCK:
-            if (ev->u.lock.locked)
+            if (ev->u.lock.locked) {
                 DLOG("dmr lock: %s", syncName(ev->u.lock.sync));
-            else
-                DLOG("dmr lock lost");
+            } else {
+                /* With the signal level: a strong one means the signal was
+                 * still there, and the receiver lost it */
+                rssi_t rssi = radio_getRssi();
+                DLOG("dmr lock lost (%d dBm)", (int)rssi);
+#ifdef C62_BASEBAND_DUMP_TRIGGER
+                /* A recording of a lock lost on a strong signal, a few
+                 * seconds before and after it (baseband_dump_c62.h); not
+                 * the end of a transmission */
+                if (rssi > -80)
+                    baseband_dump_trigger();
+#endif
+            }
             break;
         case DMR_EV_CALL:
             if (ev->u.call.what != DMR_CALL_UPDATE
@@ -384,13 +420,30 @@ void OpMode_DMR::enable()
     freq = 0;
     reset();
     startRx = true;
+    dmrSpeech_setMode(OPMODE_DMR);
     dmrSpeech_start();
+#ifdef __ZEPHYR__
+    if (!rxPrioRaised) {
+        rxPrio = k_thread_priority_get(k_current_get());
+        /* Above the speech decoder (DmrSpeech.h) */
+        k_thread_priority_set(k_current_get(), (rxPrio > DMR_RX_PRIORITY) ?
+                                                   DMR_RX_PRIORITY :
+                                                   rxPrio);
+        rxPrioRaised = true;
+    }
+#endif
 }
 
 void OpMode_DMR::disable()
 {
     startRx = false;
     startTx = false;
+#ifdef __ZEPHYR__
+    if (rxPrioRaised) {
+        k_thread_priority_set(k_current_get(), rxPrio);
+        rxPrioRaised = false;
+    }
+#endif
 #ifdef CONFIG_DMR_TX
     if (txStream >= 0 || txPath >= 0) {
         txEnd();
@@ -442,7 +495,7 @@ void OpMode_DMR::stopSampling()
  */
 static bool voxUpdate(const rtxStatus_t *rtx, bool busy)
 {
-    uint8_t level = state.settings.dmrVoxLevel;
+    uint8_t level = state.settings.voxLevel;
     long long now = getTick();
     bool on = (level != 0) && (rtx->txDisable == 0);
 
@@ -463,7 +516,7 @@ static bool voxUpdate(const rtxStatus_t *rtx, bool busy)
     if (voxKeyed) {
         if (loud)
             voxLoud = now;
-        if ((now - voxLoud) > (long long)vox_hangMs(state.settings.dmrVoxDelay))
+        if ((now - voxLoud) > (long long)vox_hangMs(state.settings.voxDelay))
             voxKeyed = false;
         else if ((now - voxStart) > VOX_MAX_MS) {
             voxKeyed = false;
@@ -503,6 +556,21 @@ static bool txKeyed(const rtxStatus_t *rtx)
         txByPtt = ptt;
     return ptt || vox;
 }
+
+#ifdef CONFIG_VOX
+bool dmrTxVox(const rtxStatus_t *rtx, bool busy)
+{
+    return voxUpdate(rtx, busy);
+}
+
+void dmrTxVoxOff(void)
+{
+    if (voxMonitoring)
+        audio_setMicMonitor(false);
+    voxMonitoring = false;
+    voxKeyed = false;
+}
+#endif
 
 /** @return true if PTT or VOX asks for a transmission allowed here */
 static bool txWanted(const rtxStatus_t *rtx)
@@ -550,6 +618,11 @@ static void playTalkPermit(uint8_t style)
     }
     audioStream_stop(stream);
     audioPath_release(path);
+}
+
+void dmrTxTalkPermit(uint8_t style)
+{
+    playTalkPermit(style);
 }
 #endif
 
@@ -666,7 +739,7 @@ static bool txNext(const rtxStatus_t *rtx)
         size_t n = 0;
 #ifdef CONFIG_ROGER_BEEP
         static uint16_t tones[ROGER_BEEP_MAX_FRAMES];
-        n = rogerBeep_frames(state.settings.dmrRogerBeep, tones,
+        n = rogerBeep_frames(state.settings.rogerBeep, tones,
                              ROGER_BEEP_MAX_FRAMES);
         dmrTxVoice_finish(tones, n);
 #else
@@ -753,7 +826,7 @@ void OpMode_DMR::update(rtxStatus_t *const rtx, const bool newCfg)
 #ifdef CONFIG_ROGER_BEEP
                 /* Not for VOX: it would delay the start of what is said */
                 if (txByPtt)
-                    playTalkPermit(state.settings.dmrTalkPermit);
+                    playTalkPermit(state.settings.talkPermit);
 #endif
                 platform_ledOn(RED);
                 if (!txBegin(rtx)) {
@@ -830,6 +903,31 @@ void OpMode_DMR::update(rtxStatus_t *const rtx, const bool newCfg)
                        receiver.goodBursts, receiver.badBursts);
 
 #ifdef CONFIG_TETRA_LOG
+    /* Each second of a lock: what changes when the speech goes bad */
+    static long long lastSecondLog;
+    static uint32_t secBad, secMisses, secFrames, secErrors;
+    if (receiver.locked && getTick() - lastSecondLog >= 1000) {
+        lastSecondLog = getTick();
+        uint32_t f = 0, e = 0;
+#ifdef CONFIG_DMR_VOICE
+        uint32_t p, b, d;
+        dmrSpeech_stats(&f, &e, &p, &b, &d);
+#endif
+        DLOG("dmr 1s: %d dBm, symbol error %u%%, dc %d, level %d, frac %d%%, "
+             "+%lu bad bursts, +%lu syncs missed, +%lu frames, +%lu bit "
+             "errors",
+             radio_getRssi(), (unsigned)(receiver.error * 100.0f),
+             (int)receiver.demod.dc, (int)receiver.demod.level,
+             (int)(receiver.demod.frac * 100.0f),
+             (unsigned long)(receiver.badBursts - secBad),
+             (unsigned long)(receiver.demod.syncMisses - secMisses),
+             (unsigned long)(f - secFrames), (unsigned long)(e - secErrors));
+        secBad = receiver.badBursts;
+        secMisses = receiver.demod.syncMisses;
+        secFrames = f;
+        secErrors = e;
+    }
+
     if (getTick() - lastSignalLog >= LOG_SIGNAL_MS) {
         lastSignalLog = getTick();
         unsigned load = 0;
@@ -850,6 +948,15 @@ void OpMode_DMR::update(rtxStatus_t *const rtx, const bool newCfg)
              (unsigned long)receiver.goodBursts,
              (unsigned long)receiver.badBursts,
              dmrLink_inverted(&receiver) ? ", inverted" : "", load);
+        if (receiver.demod.syncMisses != 0)
+            DLOG("dmr sync: %lu missed, the last: score %u%%, %u symbols "
+                 "wrong, spread %u%%, level %u%% (passing: score 60%%, "
+                 "4 wrong, spread 50%%)",
+                 (unsigned long)receiver.demod.syncMisses,
+                 (unsigned)(receiver.demod.missScore * 100.0f),
+                 (unsigned)receiver.demod.missErrors,
+                 (unsigned)(receiver.demod.missSpread * 100.0f),
+                 (unsigned)(receiver.demod.missLevel * 100.0f));
 #ifdef CONFIG_DMR_VOICE
         uint32_t frames, errors, played, busy, decodeUs;
         dmrSpeech_stats(&frames, &errors, &played, &busy, &decodeUs);
@@ -859,6 +966,24 @@ void OpMode_DMR::update(rtxStatus_t *const rtx, const bool newCfg)
                  (unsigned long)frames, (unsigned long)errors,
                  (unsigned long)played, (unsigned long)busy,
                  (unsigned long)decodeUs);
+        uint32_t dropped, late, delayMs, decodeAvgUs;
+        dmrSpeech_queueStats(&dropped, &late, &delayMs, &decodeAvgUs);
+        if (frames != 0)
+            DLOG("dmr speech queue: %lu dropped, %lu late, waited up to "
+                 "%lu ms, decode %lu us on average",
+                 (unsigned long)dropped, (unsigned long)late,
+                 (unsigned long)delayMs, (unsigned long)decodeAvgUs);
+#ifdef PLATFORM_C62
+        {
+            uint32_t under, minQ, gap;
+            csk6codec_speakerStats(&under, &minQ, &gap);
+            if (frames != 0)
+                DLOG("dmr speaker: %lu underruns in all, DSP queue down to "
+                     "%lu ms, writes up to %lu ms apart",
+                     (unsigned long)under, (unsigned long)minQ,
+                     (unsigned long)gap);
+        }
+#endif
 #endif
     }
 #endif

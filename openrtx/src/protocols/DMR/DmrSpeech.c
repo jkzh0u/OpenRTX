@@ -22,6 +22,9 @@
 #include "interfaces/platform.h"
 #include "protocols/DMR/DmrCrypt.h"
 #include "protocols/DMR/DmrVoice.h"
+#ifdef CONFIG_TETRA_CALLREC
+#include "protocols/TETRA/TetraCallRec.h"
+#endif
 #ifdef __ZEPHYR__
 #include <zephyr/kernel.h>
 #endif
@@ -66,6 +69,7 @@ struct frame {
     bool enc;
     uint8_t idx;        /* In the superframe, 0 to 17 */
     uint32_t mi;
+    uint32_t queuedAt;  /* Tick it was queued, ms */
 };
 static struct frame queue[QUEUE_FRAMES] LARGE;
 _Static_assert(sizeof(dmrSoftBit) == sizeof(mbe_soft_bit),
@@ -74,15 +78,29 @@ static uint8_t key[DMR_CRYPT_KEY_BYTES]; /* Of the encrypted frames queued */
 static unsigned queueHead;
 static unsigned queueCount;
 
-static uint8_t followSlot; /* rtx thread only, 0xff none */
+static uint8_t followSlot;                    /* rtx thread only, 0xff none */
+static volatile uint8_t recMode = OPMODE_DMR; /* Replay's mode */
 static long long followLast;
 
-/* Playback thread only */
-static mbe_parms curMp LARGE, prevMp LARGE, prevMpEnhanced LARGE;
-static float aout[FRAME_SAMPLES] LARGE;
-static float peaks[GAIN_PEAKS];
-static unsigned peakPos;
-static float gain;
+/*
+ * Playback thread only. In the C62's DTCM, the zero-wait memory beside the
+ * core (8 kB of its 16): the synthesis reads these all through each frame,
+ * and from PSRAM a frame took 11 ms
+ */
+#if defined(__ZEPHYR__) && defined(PLATFORM_C62)
+#define FAST __attribute__((section(".dtcm_bss")))
+#else
+#define FAST
+#endif
+static mbe_parms curMp FAST, prevMp FAST, prevMpEnhanced FAST;
+static float aout[FRAME_SAMPLES] FAST;
+/* The gain, live and for a saved call's playback */
+struct gainState {
+    float peaks[GAIN_PEAKS];
+    unsigned pos;
+    float gain;
+};
+static struct gainState live;
 static stream_sample_t pcm[2 * FRAME_SAMPLES];
 
 static volatile uint32_t statFrames;
@@ -90,9 +108,22 @@ static volatile uint32_t statErrors;
 static volatile uint32_t statPlayed;
 static volatile uint32_t statBusy;
 static volatile uint32_t statDecodeUs;
+static volatile uint32_t statDropped;   /* Frames lost to a full queue */
+static volatile uint32_t statLate;      /* Output halves with none ready */
+static volatile uint32_t statDelayMs;   /* Longest time queued, this period */
+static volatile uint32_t statDecodeSum; /* Decode times, this period, us */
+static volatile uint32_t statDecodeN;
 
 #ifdef __ZEPHYR__
 static uint8_t threadStack[THREAD_STACK] LARGE __attribute__((aligned(8)));
+/*
+ * The stack in internal RAM while the speech runs (DMR or NXDN mode), out
+ * of the heap, if it has the room; else the one above, in PSRAM. Its
+ * deepest path is 25.7 kB (a tone frame and a mute, -fcallgraph-info on
+ * mbelib-neo); speech itself takes about 13
+ */
+#define SRAM_STACK (30 * 1024)
+static void *sramStack;
 #endif
 static pthread_t thread;
 static pthread_attr_t attr;
@@ -132,7 +163,7 @@ static void flush(void)
  * The gain for a frame, as DSD: down at once to keep the loudest of the
  * last half second at GAIN_PEAK, up by 5% a frame at most, to GAIN_MAX.
  */
-static float frameGain(const float *in)
+static float frameGain(struct gainState *g, const float *in)
 {
     float max = 0;
     for (unsigned i = 0; i < FRAME_SAMPLES; i++) {
@@ -140,22 +171,36 @@ static float frameGain(const float *in)
         if (a > max)
             max = a;
     }
-    peaks[peakPos] = max;
-    peakPos = (peakPos + 1) % GAIN_PEAKS;
+    g->peaks[g->pos] = max;
+    g->pos = (g->pos + 1) % GAIN_PEAKS;
     for (unsigned i = 0; i < GAIN_PEAKS; i++)
-        if (peaks[i] > max)
-            max = peaks[i];
+        if (g->peaks[i] > max)
+            max = g->peaks[i];
 
     float want = (max > 0) ? GAIN_PEAK / max : GAIN_MAX;
     if (want > GAIN_MAX)
         want = GAIN_MAX;
-    if (want < gain)
-        gain = want;
-    else if (want > 1.05f * gain)
-        gain *= 1.05f;
+    if (want < g->gain)
+        g->gain = want;
+    else if (want > 1.05f * g->gain)
+        g->gain *= 1.05f;
     else
-        gain = want;
-    return gain;
+        g->gain = want;
+    return g->gain;
+}
+
+/** Synthesized speech to int16, scaled and gained */
+static void toPcm(struct gainState *g, float *a, stream_sample_t *out)
+{
+    for (unsigned i = 0; i < FRAME_SAMPLES; i++)
+        a[i] *= NEO_SCALE;
+    float k = frameGain(g, a);
+    for (unsigned i = 0; i < FRAME_SAMPLES; i++) {
+        float v = a[i] * k;
+        out[i] = (v > 32767.0f)  ? 32767 :
+                 (v < -32768.0f) ? -32768 :
+                                   (stream_sample_t)v;
+    }
 }
 
 /** Decode one frame into 160 samples */
@@ -188,19 +233,23 @@ static void decode(struct frame *fr, stream_sample_t *out)
     uint32_t us = k_cyc_to_us_floor32(k_cycle_get_32() - start);
     if (us > statDecodeUs)
         statDecodeUs = us;
+    statDecodeSum += us;
+    statDecodeN++;
 #endif
     if (errs > 0)
         statErrors += (uint32_t)errs;
-
-    for (unsigned i = 0; i < FRAME_SAMPLES; i++)
-        aout[i] *= NEO_SCALE;
-    float g = frameGain(aout);
-    for (unsigned i = 0; i < FRAME_SAMPLES; i++) {
-        float v = aout[i] * g;
-        out[i] = (v > 32767.0f)  ? 32767 :
-                 (v < -32768.0f) ? -32768 :
-                                   (stream_sample_t)v;
-    }
+#ifdef CONFIG_TETRA_CALLREC
+    /* Saved as these 49 bits, decrypted: played again by mbelib alone */
+    callRec_ambe(recMode, ambeD);
+#endif
+    /*
+     * A tone frame with errors is speech garbled into one: it beeps. A tone
+     * sent (DTMF) decodes without errors on a usable signal; on a C62
+     * recording the beeps were tone frames with 3 and 5 errors. Muted.
+     */
+    if ((result.flags & MBE_PROCESS_FLAG_TONE) && result.total_errors >= 2)
+        memset(aout, 0, sizeof(aout));
+    toPcm(&live, aout, out);
 }
 
 /**
@@ -248,6 +297,162 @@ static bool mixAlert(stream_sample_t *out)
     return true;
 }
 
+/*
+ * The speaker is fed by a writer thread of its own, above everything that
+ * decodes: at each 20 ms boundary of the output it copies a decoded frame
+ * from a FIFO into the free half, at once. The decoder (this thread) fills
+ * the FIFO at its own pace. Decoding a frame takes 11 ms on average and up
+ * to 32 ms: done between the output's boundaries (as before), every frame
+ * over 20 ms let the driver play a half again, and the next frame went into
+ * the half being played. The speech chopped and stopped, on a clean signal,
+ * with every frame counted as played in time.
+ */
+#define PCM_FIFO 12   /* Frames decoded ahead: 240 ms */
+#define PCM_PREFILL 3 /* Before the speaker starts */
+#define WRITER_STACK 2048
+#define WRITER_PRIORITY (K_LOWEST_APPLICATION_THREAD_PRIO - 4)
+
+static stream_sample_t pcmFifo[PCM_FIFO][FRAME_SAMPLES] LARGE;
+static volatile unsigned fifoHead; /* Written by the decoder */
+static volatile unsigned fifoTail; /* Written by the writer */
+
+/* Red on the call: what is queued and decoded is dropped at once */
+static volatile bool dropRequest; /* Set by the UI, taken by the decoder */
+static volatile bool dropFifo;    /* Set by the decoder, taken by the writer */
+
+static volatile pathId writerPath;
+static volatile bool writerStop;
+static volatile bool writerOn; /* Its stream is running */
+static volatile bool decoding; /* The decoder has frames to decode */
+
+static unsigned fifoCount(void)
+{
+    return fifoHead - fifoTail;
+}
+
+/** Decode one queued frame into the FIFO */
+static bool decodeOne(void)
+{
+    struct frame f;
+    if (fifoCount() >= PCM_FIFO || !pop(&f))
+        return false;
+    uint32_t waited = (uint32_t)getTick() - f.queuedAt;
+    if (waited > statDelayMs)
+        statDelayMs = waited;
+    stream_sample_t *out = pcmFifo[fifoHead % PCM_FIFO];
+    decode(&f, out);
+#ifdef CONFIG_REPLAY
+    replay_record(recMode, out, FRAME_SAMPLES);
+#endif
+    __asm__ volatile("" ::: "memory"); /* The samples before the count */
+    fifoHead++;
+    return true;
+}
+
+/** The writer: the speaker's stream, fed from the FIFO */
+static void writeSpeaker(void)
+{
+    memset(pcm, 0, sizeof(pcm));
+    streamId stream = audioStream_start(writerPath, pcm, 2 * FRAME_SAMPLES,
+                                        8000, STREAM_OUTPUT | BUF_CIRC_DOUBLE);
+    if (stream < 0)
+        return;
+    outputStream_sync(stream, false);
+    writerOn = true;
+
+    while (!writerStop && audioPath_getStatus(writerPath) == PATH_OPEN) {
+        stream_sample_t *out = outputStream_getIdleBuffer(stream);
+        if (out == NULL)
+            break;
+        if (dropFifo) {
+            fifoTail = fifoHead;
+            dropFifo = false;
+        }
+        if (fifoCount() > 0) {
+            memcpy(out, pcmFifo[fifoTail % PCM_FIFO],
+                   FRAME_SAMPLES * sizeof(*out));
+            __asm__ volatile("" ::: "memory");
+            fifoTail++;
+            statPlayed++;
+        } else {
+            memset(out, 0, FRAME_SAMPLES * sizeof(*out));
+            if (decoding)
+                statLate++; /* Frames waiting, none decoded in time */
+        }
+        mixAlert(out);
+        if (!outputStream_sync(stream, true))
+            break;
+    }
+    audioStream_stop(stream);
+    writerOn = false;
+}
+
+#ifdef __ZEPHYR__
+static struct k_thread writer;
+Z_KERNEL_STACK_DEFINE_IN(writerStack, WRITER_STACK, LARGE);
+static struct k_sem writerGo, writerDone;
+static bool writerStarted;
+
+static void writerMain(void *a, void *b, void *c)
+{
+    (void)a;
+    (void)b;
+    (void)c;
+    for (;;) {
+        k_sem_take(&writerGo, K_FOREVER);
+        writeSpeaker();
+        k_sem_give(&writerDone);
+    }
+}
+
+static void writerInit(void)
+{
+    if (writerStarted)
+        return;
+    k_sem_init(&writerGo, 0, 1);
+    k_sem_init(&writerDone, 0, 1);
+    k_thread_create(&writer, writerStack, K_THREAD_STACK_SIZEOF(writerStack),
+                    writerMain, NULL, NULL, NULL, WRITER_PRIORITY, 0,
+                    K_NO_WAIT);
+    k_thread_name_set(&writer, "dmrspk");
+    writerStarted = true;
+}
+
+static void writerStart(void)
+{
+    k_sem_reset(&writerDone);
+    k_sem_give(&writerGo);
+}
+
+static void writerJoin(void)
+{
+    k_sem_take(&writerDone, K_FOREVER);
+}
+#else
+static pthread_t writerThread;
+
+static void *writerMain(void *arg)
+{
+    (void)arg;
+    writeSpeaker();
+    return NULL;
+}
+
+static void writerInit(void)
+{
+}
+
+static void writerStart(void)
+{
+    pthread_create(&writerThread, NULL, writerMain, NULL);
+}
+
+static void writerJoin(void)
+{
+    pthread_join(writerThread, NULL);
+}
+#endif
+
 static void playBurst(void)
 {
     pathId path = audioPath_request(SOURCE_MCU, SINK_SPK, PRIO_RX);
@@ -260,46 +465,44 @@ static void playBurst(void)
         return;
     }
 
-    memset(pcm, 0, sizeof(pcm));
-    streamId stream = audioStream_start(path, pcm, 2 * FRAME_SAMPLES, 8000,
-                                        STREAM_OUTPUT | BUF_CIRC_DOUBLE);
-    if (stream < 0) {
-        audioPath_release(path);
-        sleepFor(0, 100);
-        return;
-    }
-
     mbe_initMbeParms(&curMp, &prevMp, &prevMpEnhanced);
-    memset(peaks, 0, sizeof(peaks));
-    gain = GAIN_START;
-    outputStream_sync(stream, false);
+    memset(&live, 0, sizeof(live));
+    live.gain = GAIN_START;
+    fifoHead = fifoTail = 0;
+    decoding = true;
+    for (int i = 0; i < PCM_PREFILL; i++)
+        decodeOne(); /* A start, before the speaker runs */
+
+    writerPath = path;
+    writerStop = false;
+    writerStart();
     platform_ledOn(GREEN);
 
-    unsigned silence = 0;
-    while (!stopRequest && silence < SILENCE_FRAMES
-           && audioPath_getStatus(path) == PATH_OPEN) {
-        stream_sample_t *out = outputStream_getIdleBuffer(stream);
-        if (out == NULL)
-            break;
-
-        struct frame f;
-        if (pop(&f)) {
-            decode(&f, out);
-#ifdef CONFIG_REPLAY
-            replay_record(OPMODE_DMR, out, FRAME_SAMPLES);
-#endif
-            statPlayed++;
-            silence = 0;
-        } else {
-            memset(out, 0, FRAME_SAMPLES * sizeof(*out));
-            silence++;
+    /* Decode as frames come, until a second without speech or alarm */
+    long long lastSound = getTick();
+    while (!stopRequest && audioPath_getStatus(path) == PATH_OPEN) {
+        if (dropRequest) {
+            dropRequest = false;
+            flush();
+            dropFifo = true;
         }
-        if (mixAlert(out))
-            silence = 0;
-        outputStream_sync(stream, true);
+        if (decodeOne()) {
+            lastSound = getTick();
+            continue;
+        }
+        unsigned waiting = queued();
+        decoding = waiting > 0;
+        if (waiting == 0 && fifoCount() == 0 && alertFrames == 0
+            && getTick() - lastSound >= SILENCE_FRAMES * 20)
+            break;
+        if (alertFrames != 0)
+            lastSound = getTick();
+        sleepFor(0, (waiting > 0) ? 2 : 5); /* FIFO full, or nothing yet */
     }
 
-    audioStream_stop(stream);
+    writerStop = true;
+    writerJoin();
+    decoding = false;
     audioPath_release(path);
     platform_ledOff(GREEN);
 }
@@ -307,6 +510,17 @@ static void playBurst(void)
 static void *playback(void *arg)
 {
     (void)arg;
+#ifdef __ZEPHYR__
+    /*
+     * Above the UI and the other OpenRTX threads (the lowest priority, no
+     * time slicing): decoding takes about half the CPU, so a screen redraw
+     * at the same priority held it back until frames came late, and it never
+     * caught up: speech chopped and stopping, on a clean signal. Still
+     * below the DMR and NXDN receivers
+     * (SPEECH_PRIORITY + 1 levels above), which lose samples if held back.
+     */
+    k_thread_priority_set(k_current_get(), DMR_SPEECH_PRIORITY);
+#endif
     while (!stopRequest) {
         if (queued() >= PREBUFFER_FRAMES || alertFrames != 0)
             playBurst();
@@ -320,6 +534,7 @@ void dmrSpeech_start(void)
 {
     if (running)
         return;
+    writerInit();
 
     flush();
     followSlot = 0xff;
@@ -328,7 +543,11 @@ void dmrSpeech_start(void)
 
     pthread_attr_init(&attr);
 #ifdef __ZEPHYR__
-    pthread_attr_setstack(&attr, threadStack, THREAD_STACK);
+    sramStack = malloc(SRAM_STACK);
+    if (sramStack != NULL)
+        pthread_attr_setstack(&attr, sramStack, SRAM_STACK);
+    else
+        pthread_attr_setstack(&attr, threadStack, THREAD_STACK);
 #else
     pthread_attr_setstacksize(&attr, THREAD_STACK);
 #endif
@@ -343,6 +562,74 @@ void dmrSpeech_stop(void)
     stopRequest = true;
     pthread_join(thread, NULL);
     running = false;
+#ifdef __ZEPHYR__
+    free(sramStack);
+    sramStack = NULL;
+#endif
+}
+
+void dmrSpeech_drop(void)
+{
+    if (running)
+        dropRequest = true;
+}
+
+/**
+ * One decoder plays one stream: keep to the timeslot first heard until it
+ * has been quiet a moment, or two calls would be interleaved.
+ *
+ * @return false if the slot's speech is not to be played.
+ */
+static bool follow(uint8_t slot)
+{
+    long long now = getTick();
+    if (followSlot != 0xff && slot != followSlot
+        && now - followLast < FOLLOW_HOLD_MS)
+        return false;
+    if (slot != followSlot)
+        flush();
+    followSlot = slot;
+    followLast = now;
+    return true;
+}
+
+/** Queue a frame; on overflow the oldest goes. Queue mutex held. */
+static void push(const dmrAmbeSoftFrame f, bool enc, uint8_t idx, uint32_t mi)
+{
+    if (queueCount == QUEUE_FRAMES) {
+        queueHead = (queueHead + 1) % QUEUE_FRAMES;
+        queueCount--;
+        statDropped++;
+    }
+    struct frame *q = &queue[(queueHead + queueCount) % QUEUE_FRAMES];
+    memcpy(q->f, f, sizeof(dmrAmbeSoftFrame));
+    q->queuedAt = (uint32_t)getTick();
+    q->enc = enc;
+    q->idx = idx;
+    q->mi = mi;
+    queueCount++;
+    statFrames++;
+}
+
+void dmrSpeech_frames(const uint8_t *bits, const uint8_t *soft, unsigned n)
+{
+    if (!running || !follow(0))
+        return;
+
+    for (unsigned i = 0; i < n; i++) {
+        dmrAmbeSoftFrame f;
+        dmrVoice_softFrame(
+            &bits[i * DMR_VOICE_FRAME_BITS],
+            (soft != NULL) ? &soft[i * DMR_VOICE_FRAME_BITS] : NULL, f);
+        pthread_mutex_lock(&queueMutex);
+        push(f, false, 0, 0);
+        pthread_mutex_unlock(&queueMutex);
+    }
+}
+
+void dmrSpeech_setMode(uint8_t mode)
+{
+    recMode = mode;
 }
 
 void dmrSpeech_burst(uint8_t slot, const uint8_t *bits, const uint8_t *soft)
@@ -357,18 +644,8 @@ void dmrSpeech_burstCrypt(uint8_t slot, const uint8_t *bits,
     if (!running)
         return;
 
-    /*
-     * One decoder plays one stream: keep to the timeslot first heard until
-     * it has been quiet a moment, or two calls would be interleaved
-     */
-    long long now = getTick();
-    if (followSlot != 0xff && slot != followSlot
-        && now - followLast < FOLLOW_HOLD_MS)
+    if (!follow(slot))
         return;
-    if (slot != followSlot)
-        flush();
-    followSlot = slot;
-    followLast = now;
 
     dmrAmbeSoftFrame frames[DMR_VOICE_FRAMES];
     dmrVoice_softFrames(bits, soft, frames);
@@ -376,20 +653,9 @@ void dmrSpeech_burstCrypt(uint8_t slot, const uint8_t *bits,
     pthread_mutex_lock(&queueMutex);
     if (cryptKey != NULL)
         memcpy(key, cryptKey, sizeof(key));
-    for (int i = 0; i < DMR_VOICE_FRAMES; i++) {
-        /* On overflow drop the oldest frame */
-        if (queueCount == QUEUE_FRAMES) {
-            queueHead = (queueHead + 1) % QUEUE_FRAMES;
-            queueCount--;
-        }
-        struct frame *q = &queue[(queueHead + queueCount) % QUEUE_FRAMES];
-        memcpy(q->f, frames[i], sizeof(dmrAmbeSoftFrame));
-        q->enc = (cryptKey != NULL);
-        q->idx = (uint8_t)(pos * DMR_VOICE_FRAMES + i);
-        q->mi = mi;
-        queueCount++;
-        statFrames++;
-    }
+    for (int i = 0; i < DMR_VOICE_FRAMES; i++)
+        push(frames[i], cryptKey != NULL, (uint8_t)(pos * DMR_VOICE_FRAMES + i),
+             mi);
     pthread_mutex_unlock(&queueMutex);
 }
 
@@ -408,13 +674,62 @@ void dmrSpeech_stats(uint32_t *frames, uint32_t *errors, uint32_t *played,
     *decodeUs = statDecodeUs;
 }
 
+void dmrSpeech_queueStats(uint32_t *dropped, uint32_t *late, uint32_t *delayMs,
+                          uint32_t *decodeAvgUs)
+{
+    *dropped = statDropped;
+    *late = statLate;
+    *delayMs = statDelayMs;
+    *decodeAvgUs = statDecodeN ? statDecodeSum / statDecodeN : 0;
+    statDelayMs = 0;
+    statDecodeSum = 0;
+    statDecodeN = 0;
+}
+
+/* A saved call played again (TetraCallRec.c): its own decoder state */
+static mbe_parms replayCur LARGE, replayPrev LARGE, replayEnh LARGE;
+static float replayOut[FRAME_SAMPLES] LARGE;
+static struct gainState replayGain;
+
+void dmrSpeech_replayStart(void)
+{
+    mbe_initMbeParms(&replayCur, &replayPrev, &replayEnh);
+    memset(&replayGain, 0, sizeof(replayGain));
+    replayGain.gain = GAIN_START;
+}
+
+void dmrSpeech_replayFrame(const char *ambeD, stream_sample_t *out)
+{
+    mbe_process_result result;
+    char bits[49];
+    memcpy(bits, ambeD, sizeof(bits));
+    memset(&result, 0, sizeof(result));
+    mbe_processAmbe2450Dataf(replayOut, &result, bits, &replayCur, &replayPrev,
+                             &replayEnh);
+    toPcm(&replayGain, replayOut, out);
+}
+
 #else  /* CONFIG_DMR_VOICE */
+
+void dmrSpeech_replayStart(void)
+{
+}
+
+void dmrSpeech_replayFrame(const char *ambeD, int16_t *out)
+{
+    (void)ambeD;
+    memset(out, 0, 160 * sizeof(*out));
+}
 
 void dmrSpeech_start(void)
 {
 }
 
 void dmrSpeech_stop(void)
+{
+}
+
+void dmrSpeech_drop(void)
 {
 }
 
@@ -437,6 +752,18 @@ void dmrSpeech_burstCrypt(uint8_t slot, const uint8_t *bits,
     (void)pos;
 }
 
+void dmrSpeech_frames(const uint8_t *bits, const uint8_t *soft, unsigned n)
+{
+    (void)bits;
+    (void)soft;
+    (void)n;
+}
+
+void dmrSpeech_setMode(uint8_t mode)
+{
+    (void)mode;
+}
+
 void dmrSpeech_alert(void)
 {
 }
@@ -445,6 +772,12 @@ void dmrSpeech_stats(uint32_t *frames, uint32_t *errors, uint32_t *played,
                      uint32_t *busy, uint32_t *decodeUs)
 {
     *frames = *errors = *played = *busy = *decodeUs = 0;
+}
+
+void dmrSpeech_queueStats(uint32_t *dropped, uint32_t *late, uint32_t *delayMs,
+                          uint32_t *decodeAvgUs)
+{
+    *dropped = *late = *delayMs = *decodeAvgUs = 0;
 }
 
 #endif /* CONFIG_DMR_VOICE */
