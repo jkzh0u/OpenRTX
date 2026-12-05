@@ -16,6 +16,11 @@
 #include "core/utils.h"
 #include "ui/utils.h"
 #include "rtx/rtx.h"
+
+/* Room left on the top bar between its left part (status, lock) and its
+ * right part (signal, battery), set by _ui_drawMainTop() */
+static uint16_t topFreeLeft, topFreeRight = CONFIG_SCREEN_WIDTH;
+
 #ifdef CONFIG_TETRA
 #include "protocols/TETRA/TetraIds.h"
 #include "protocols/TETRA/TetraRoam.h"
@@ -237,10 +242,6 @@ static void _ui_tetraFit(char *out, size_t len, fontSize_t font,
             n--;
     }
 }
-
-/* Room left on the top bar between its left part (status, lock) and its
- * right part (signal, battery), set by _ui_drawMainTop() */
-static uint16_t topFreeLeft, topFreeRight = CONFIG_SCREEN_WIDTH;
 
 /**
  * Print "prefix name" in the top bar, in a small font: centred on the
@@ -2275,10 +2276,10 @@ void _ui_drawMainTop(ui_state_t * ui_state)
     // T mode: the talkgroup filter, if the built-in list defines any,
     // yellow while it holds calls back; or a held talkgroup, named as in
     // the calls
+#ifdef CONFIG_TETRA
     const char *tgPrefix = NULL;
     char tgName[24] = "";
     color_t tgColor = yellow_fab413;
-#ifdef CONFIG_TETRA
     if ((last_state.channel.mode == OPMODE_TETRA) && (tetraIds_held() != 0)) {
         tgPrefix = "Hold ";
         _ui_tetraSsiName(tgName, sizeof(tgName), tetraIds_held(),
@@ -2295,8 +2296,10 @@ void _ui_drawMainTop(ui_state_t * ui_state)
 
     topFreeRight = right;
 
+#ifdef CONFIG_TETRA
     if (tgPrefix != NULL)
         _ui_tetraTopText(tgPrefix, tgName, tgColor);
+#endif
 #if CONFIG_SCREEN_HEIGHT <= 127
     if (ui_state->input_locked == true)
       gfx_drawSymbol(layout.top_pos, layout.top_symbol_size, TEXT_ALIGN_LEFT,
