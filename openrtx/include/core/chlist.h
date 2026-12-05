@@ -188,6 +188,17 @@ bool chlist_dmrKey(size_t channel, uint8_t key[5], uint8_t *keyId);
  */
 const char *chlist_dmrName(uint32_t id);
 
+/* NXDN names (NXDN_ID) are kept with the DMR ones, this bit set in the ID */
+#define CHLIST_NXDN_NAME 0x01000000u
+
+/**
+ * The name of an NXDN talkgroup or unit, from the list's NXDN_ID entries.
+ *
+ * @param id: talkgroup or unit ID, 1 to 65535.
+ * @return the name, or NULL if the list has none for it.
+ */
+const char *chlist_nxdnName(uint32_t id);
+
 /**
  * CRC-32 (IEEE 802.3, as zlib's crc32()).
  */

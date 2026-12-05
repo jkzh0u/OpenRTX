@@ -129,13 +129,7 @@ void *ui_threadFunc(void *arg)
             rtx_cfg.toneEn      = state.tone_enabled;
 
             // Enable Tx if channel allows it and we are in UI main screen
-            bool rxOnly = state.channel.rx_only;
-            #ifdef CONFIG_DMR_TX
-            // DMR transmits on list channels too, receive-only or not
-            if (state.channel.mode == OPMODE_DMR)
-                rxOnly = false;
-            #endif
-            rtx_cfg.txDisable = rxOnly || state.txDisable;
+            rtx_cfg.txDisable = state.channel.rx_only || state.txDisable;
 
             // Copy new M17 CAN, source and destination addresses
             rtx_cfg.can = state.settings.m17_can;

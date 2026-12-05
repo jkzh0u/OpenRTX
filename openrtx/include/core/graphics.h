@@ -116,6 +116,51 @@ void gfx_renderRows(uint8_t startRow, uint8_t endRow);
 void gfx_render();
 
 /**
+ * The framebuffer, for a copy of the screen elsewhere (a computer).
+ *
+ * @return CONFIG_SCREEN_WIDTH x CONFIG_SCREEN_HEIGHT RGB565 pixels, row by
+ * row; NULL if the display is not RGB565.
+ */
+const uint16_t *gfx_framebufferRgb565(void);
+
+/**
+ * @return a count, odd while a frame is being drawn (from the first change
+ * to the framebuffer until it is rendered), even while what is in it is on
+ * the display.
+ */
+uint32_t gfx_frameSeq(void);
+
+#ifdef CONFIG_GFX_DISPLAY_LIST
+/* Display list items (graphics.c) */
+#define GFX_DL_RECT 1
+#define GFX_DL_LINE 2
+#define GFX_DL_CIRCLE 3
+#define GFX_DL_PIXELS 4
+#define GFX_DL_TEXT 5
+#ifndef GFX_DL_MAX
+#define GFX_DL_MAX 2048 /**< Bytes of a frame's list */
+#endif
+
+/**
+ * The last frame rendered as drawing calls, for a copy of the screen drawn
+ * elsewhere at any size (graphics.c describes the items).
+ *
+ * @param buf: copied here.
+ * @param cap: at most this many bytes.
+ * @param seq: set to a count that changes with each frame published.
+ * @return its length; GFX_DL_NONE if the frame can't be told as a list
+ * (too long, or drawn in part); GFX_DL_BUSY if it was being published (try
+ * again).
+ */
+#define GFX_DL_NONE (-1)
+#define GFX_DL_BUSY (-2)
+int gfx_displayList(uint8_t *buf, size_t cap, uint32_t *seq);
+#endif
+
+/** @return how many times the framebuffer was sent to the display */
+uint32_t gfx_renderCount(void);
+
+/**
  * Clears a portion of the screen content
  * This results in a black screen on color displays
  * And a white screen on B/W displays

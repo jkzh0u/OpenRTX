@@ -35,6 +35,8 @@ typedef struct {
     uint8_t tuner_mode;
 
     uint16_t channel_index;
+    uint16_t channel_number; // Shown in memory mode: its place among
+                             // the channels of its mode, from 1
     channel_t channel;
     channel_t vfo_channel;
     bool bank_enabled;

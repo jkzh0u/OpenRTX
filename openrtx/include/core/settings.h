@@ -34,14 +34,24 @@ display_timer_t;
 /* Dimmed display: this % of the brightness, unless set (settings.dimLevel) */
 #define DIM_LEVEL_DEFAULT 20
 #define DIM_LEVEL_MIN 5
-#define DIM_LEVEL_MAX 95
+#define DIM_LEVEL_MAX 90
+#define DIM_LEVEL_STEP 10 /* Up / down: 5, 10, 20 ... 90 */
+
+/* The battery on the top bar (settings.batteryStyle) */
+enum batteryStyle
+{
+    BATTERY_ICON_PERCENT = 0, /* Icon, the percentage beside it */
+    BATTERY_ICON = 1,
+    BATTERY_PERCENT = 2,
+    BATTERY_PERCENT_IN_ICON = 3,
+};
 
 typedef struct
 {
     uint8_t brightness;           // Display brightness
     uint8_t contrast;             // Display contrast
     uint8_t sqlLevel;             // Squelch level
-    uint8_t voxLevel;             // Vox level: FM VOX, 0 off (core/vox.h)
+    uint8_t voxLevel;             // VOX level, every mode that sends, 0 off
     int8_t  utc_timezone;         // Timezone, in units of half hours
     bool    gps_enabled;          // GPS active
     char    callsign[10];         // Plaintext callsign
@@ -76,14 +86,14 @@ typedef struct
     uint8_t tetraFilter;          // Talkgroup filter last picked
 #endif
 #ifdef CONFIG_ROGER_BEEP
-    uint8_t rogerBeep;            // FM roger beep style, 0 off (roger_beep.h)
-    uint8_t talkPermit;           // FM talk permit tone style, 0 off
+    uint8_t rogerBeep;            // Roger beep style, every mode, 0 off
+    uint8_t talkPermit;           // Talk permit tone style, every mode, 0 off
 #endif
 #ifdef CONFIG_SCAN
-    uint8_t scanResume;           // FM scan resume, 0 carrier (ui_default.h)
+    uint8_t scanResume;           // Scan resume, 0 carrier (ui_default.h)
 #endif
 #ifdef CONFIG_VOX
-    uint8_t voxDelay;             // FM VOX hang time, index (core/vox.h)
+    uint8_t voxDelay;             // VOX hang time, index (core/vox.h)
 #endif
 #ifdef CONFIG_BCAST_FM
     uint16_t bcastFreq;           // Broadcast FM station, 100 kHz units
@@ -105,18 +115,41 @@ typedef struct
 #endif
     uint8_t dimTimer;             // Dim the display after, display_timer_t;
                                   // zero (off) in settings stored before it
-#ifdef CONFIG_DMR_TX
-    /* DMR transmission. Zero means the default, as for the TETRA fields */
+    uint8_t dimLevel;             // Dimmed brightness, % of the brightness;
+                                  // 0 for the default (DIM_LEVEL_DEFAULT)
+    uint16_t memChannel;          // Memory channel in use, + 1, to start on
+                                  // it again; 0 in VFO mode
+    /*
+     * DMR transmission, kept in every build (unused without CONFIG_DMR_TX):
+     * a build without them used to save its later settings over them. Zero
+     * means the default, as for the TETRA fields.
+     */
     uint8_t  dmrTxCc;             // Colour code sent + 1, 0 for CC1
     uint32_t dmrTxTg;             // Talkgroup called, 0 the built-in one
     uint32_t dmrTxId;             // This radio's ID, 0 the built-in one
-    uint8_t  dmrTalkPermit;       // Talk permit tone style, 0 off
-    uint8_t  dmrRogerBeep;        // Roger beep style, 0 off
-    uint8_t  dmrVoxLevel;         // VOX level, 0 off (core/vox.h)
-    uint8_t  dmrVoxDelay;         // VOX hang time, index (core/vox.h)
-#endif
-    uint8_t dimLevel;             // Dimmed brightness, % of the brightness;
-                                  // 0 for the default (DIM_LEVEL_DEFAULT)
+    /* Were DMR's own talk permit, roger beep, VOX level and hang time:
+     * unused since those are general settings (talkPermit, rogerBeep,
+     * voxLevel, voxDelay), kept so that the settings after them stay */
+    uint8_t  dmrTalkPermit;
+    uint8_t  dmrRogerBeep;
+    uint8_t  dmrVoxLevel;
+    uint8_t  dmrVoxDelay;
+    uint8_t  saveModes;           // Calls saved, bit (1 << mode) for FM,
+                                  // DMR, M17, NXDN (TETRA: tetraSaveCalls)
+    uint8_t  batteryStyle  : 2,   // Top bar battery, enum batteryStyle
+             _unusedBars   : 1,   // Was the signal bars' switch (removed)
+             scanAllModes  : 1,   // Memory scan: FM, M17, DMR and NXDN
+                                  // channels, not just the mode in use
+             _topReserved  : 4;
+    /* NXDN, zero as before they were added */
+    uint8_t  nxdnRan;             // NXDN RAN shown: 0 any, else RAN + 1
+    uint8_t  nxdnNoFollow  : 1,   // Trunked: stay on the control channel
+             nxdnHideEnc   : 1,   // Encrypted calls not shown or saved
+             _nxdnReserved : 6;
+    /* NXDN transmission, in every build; zero means the default */
+    uint8_t  nxdnTxRan;           // RAN sent + 1, 0 for RAN 1
+    uint16_t nxdnTxTg;            // Talkgroup called, 0 for 1
+    uint16_t nxdnTxId;            // This radio's unit ID, 0 for 1
 }
 __attribute__((packed)) settings_t;
 
@@ -183,7 +216,8 @@ static const settings_t default_settings =
     0,                            // Any colour code
 #endif
     TIMER_OFF,                    // Display never dimmed
-#ifdef CONFIG_DMR_TX
+    0,                            // Dimmed to the default level
+    0,                            // Started in VFO mode
     0,                            // DMR colour code 1
     0,                            // DMR built-in talkgroup
     0,                            // DMR built-in ID
@@ -191,8 +225,18 @@ static const settings_t default_settings =
     0,                            // DMR no roger beep
     0,                            // DMR VOX off
     1,                            // DMR VOX hang time 1 s
-#endif
-    0,                            // Dimmed to the default level
+    0,                            // No calls saved
+    0,                            // Battery icon and percentage
+    0,                            // not used
+    0,                            // Memory scan: the mode in use
+    0,                            // not used
+    0,                            // NXDN any RAN
+    0,                            // NXDN trunked calls followed
+    0,                            // NXDN encrypted calls shown
+    0,                            // not used
+    0,                            // NXDN RAN 1 sent
+    0,                            // NXDN talkgroup 1 called
+    0,                            // NXDN unit ID 1
 };
 
 #endif /* SETTINGS_H */

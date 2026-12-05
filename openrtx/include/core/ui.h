@@ -58,6 +58,32 @@ bool ui_updateGUI();
 bool ui_pushEvent(const uint8_t type, const uint32_t data);
 
 /**
+ * \brief Change the radio mode from outside the UI (a computer over the
+ * programming cable), as the mode key would, at the UI's next turn. Not
+ * while transmitting.
+ *
+ * @param mode: an OPMODE_ value.
+ * @return false if that mode is not built in.
+ */
+bool ui_requestMode(uint8_t mode);
+
+/**
+ * \brief The radio modes built in, in the mode key's order.
+ *
+ * @param modes: OPMODE_ values written here.
+ * @param max: at most this many.
+ * @return how many.
+ */
+uint8_t ui_modesBuiltIn(uint8_t *modes, uint8_t max);
+
+/**
+ * \brief Settings were changed from outside the UI (state.settings, under
+ * state_mutex): at its next turn, the UI applies the backlight and sends the
+ * configuration to the rtx. They are saved as any change is.
+ */
+void ui_settingsChanged(void);
+
+/**
  * This function terminates the User Interface.
  */
 void ui_terminate();

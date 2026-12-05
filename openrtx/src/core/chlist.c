@@ -310,14 +310,20 @@ size_t chlist_dmrCount(void)
 
 bool chlist_dmrContact(size_t i, uint32_t *id, const char **name)
 {
-    if (i >= nDmr)
-        return false;
     uint32_t strAt = DMR_HEADER_SIZE + (uint32_t)nDmr * DMR_SIZE
                    + (uint32_t)nDmrKeys * DMR_KEY_SIZE;
-    const uint8_t *r = dmrImg + DMR_HEADER_SIZE + i * DMR_SIZE;
-    *id = rd32(r) & 0xffffff;
-    *name = (const char *)dmrImg + strAt + rd32(r + 4);
-    return true;
+    /* The i-th DMR name: NXDN's (CHLIST_NXDN_NAME) share the table */
+    for (size_t n = 0; n < nDmr; n++) {
+        const uint8_t *r = dmrImg + DMR_HEADER_SIZE + n * DMR_SIZE;
+        if ((rd32(r) & 0xff000000u) != 0)
+            continue;
+        if (i-- == 0) {
+            *id = rd32(r) & 0xffffff;
+            *name = (const char *)dmrImg + strAt + rd32(r + 4);
+            return true;
+        }
+    }
+    return false;
 }
 
 bool chlist_dmrKey(size_t channel, uint8_t key[5], uint8_t *keyId)
@@ -334,14 +340,26 @@ bool chlist_dmrKey(size_t channel, uint8_t key[5], uint8_t *keyId)
     return false;
 }
 
-const char *chlist_dmrName(uint32_t id)
+/* The name of an entry of the names table: its ID, in its top byte 0 for
+ * DMR, CHLIST_NXDN_NAME for NXDN */
+static const char *nameOf(uint32_t key)
 {
     uint32_t strAt = DMR_HEADER_SIZE + (uint32_t)nDmr * DMR_SIZE
                    + (uint32_t)nDmrKeys * DMR_KEY_SIZE;
     for (unsigned i = 0; i < nDmr; i++) {
         const uint8_t *r = dmrImg + DMR_HEADER_SIZE + i * DMR_SIZE;
-        if ((rd32(r) & 0xffffff) == (id & 0xffffff))
+        if (rd32(r) == key)
             return (const char *)dmrImg + strAt + rd32(r + 4);
     }
     return NULL;
+}
+
+const char *chlist_dmrName(uint32_t id)
+{
+    return nameOf(id & 0xffffff);
+}
+
+const char *chlist_nxdnName(uint32_t id)
+{
+    return nameOf((id & 0xffff) | CHLIST_NXDN_NAME);
 }

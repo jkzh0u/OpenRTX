@@ -97,6 +97,12 @@ void state_init()
 static channel_t vfoToStore(void)
 {
     channel_t vfo = state.channel;
+    /* On a memory channel (settings.memChannel), the VFO is kept apart */
+    if ((state.settings.memChannel != 0)
+        && (state.vfo_channel.rx_frequency != 0)) {
+        vfo = state.vfo_channel;
+        return vfo;
+    }
 #ifdef CONFIG_TETRA
     if ((vfo.mode == OPMODE_TETRA) && (state.tetraCellHz != 0)) {
         vfo.rx_frequency = state.tetraCellHz;
