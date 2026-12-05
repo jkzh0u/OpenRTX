@@ -1402,6 +1402,10 @@ nxdn_rx_test = executable('nxdn_rx_test',
                                      'openrtx/src/protocols/NXDN/NxdnLink.c',
                                      'openrtx/src/protocols/NXDN/NxdnStatus.c',
                                      'openrtx/src/protocols/NXDN/NxdnTrunk.c',
+                                     'openrtx/src/protocols/NXDN/NxdnTx.c',
+                                     'openrtx/src/protocols/DMR/DmrTx.c',
+                                     'openrtx/src/protocols/DMR/DmrFec.c',
+                                     'openrtx/src/protocols/DMR/DmrDemod.c',
                                      'tests/unit/nxdn_rx.cpp'],
                           kwargs  : unit_test_opts)
 
